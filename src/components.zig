@@ -2236,6 +2236,30 @@ pub const Renderer = struct {
         }) catch |e| utils_mod.dump_error(e);
     }
 
+    fn draw_pane_indicator(self: *@This(), status: *Surface, diffs: *Surface, right_focused: bool) !void {
+        const indicator = if (right_focused) term_mod.symbols.triangle.solid.giant.right else term_mod.symbols.triangle.solid.giant.left;
+        const indicator_pos = lay_mod.Vec2{
+            .x = status.region.origin.x + status.region.size.x,
+            .y = diffs.region.origin.y + @divFloor(diffs.region.size.y, 2) - 1,
+        };
+
+        var split_surf = try Surface.init(&self.screen, 0, .{
+            .origin = indicator_pos,
+            .size = .{ .x = 1, .y = 3 },
+        });
+
+        if (right_focused) {
+            try split_surf.apply_style(.{ .foreground_color = .from_theme(.info) });
+            try split_surf.apply_style(.bold);
+        } else {
+            try split_surf.apply_style(.{ .foreground_color = .from_theme(.dim_text) });
+        }
+        try split_surf.draw_bufln(" ");
+        try split_surf.draw_bufln(indicator);
+        try split_surf.draw_bufln(" ");
+        try split_surf.apply_style(.reset);
+    }
+
     fn render_status_bar(self: *@This(), surface: *Surface, state: event_mod.State, temp: std.mem.Allocator) !void {
         if (options.env == .debug) {
             var colors = try surface.split_x(-32, .none, .left);
@@ -2316,16 +2340,22 @@ pub const Renderer = struct {
                 diffs.x_scroll += off;
             }
 
+            const right_focused = switch (state) {
+                .file_tree => |file_tree| switch (file_tree) {
+                    .list_content, .diff_content, .range_diff_content, .list_content_search, .diff_content_search, .range_diff_content_search => true,
+                    else => false,
+                },
+                else => state.is_diff_focused(),
+            };
+            try self.draw_pane_indicator(&status, &diffs, right_focused);
+
             switch (state) {
                 .oplog => {
                     try self.oplog.render(&status, app);
                     try self.opshow.render(&diffs, app, self.oplog.focused_op);
                 },
                 .file_tree => {
-                    const is_content_focused = switch (state.file_tree) {
-                        .list_content, .diff_content, .range_diff_content, .list_content_search, .diff_content_search, .range_diff_content_search => true,
-                        else => false,
-                    };
+                    const is_content_focused = right_focused;
                     const query = self.text_input.text.items;
 
                     if (!is_content_focused and (tropes.file_tree_search_enabled or query.len > 0)) {
@@ -2341,30 +2371,6 @@ pub const Renderer = struct {
                         try search_box.draw_border(symbols.thin.rounded);
                         try search_box.draw_border_heading(heading);
                         try self.text_input.draw(&search_box, tropes.file_tree_search_enabled);
-                    }
-
-                    {
-                        const indicator = if (is_content_focused) term_mod.symbols.triangle.solid.giant.right else term_mod.symbols.triangle.solid.giant.left;
-                        const indicator_pos = lay_mod.Vec2{
-                            .x = status.region.origin.x + status.region.size.x,
-                            .y = diffs.region.origin.y + @divFloor(diffs.region.size.y, 2) - 1,
-                        };
-
-                        var split_surf = try Surface.init(&self.screen, 0, .{
-                            .origin = indicator_pos,
-                            .size = .{ .x = 1, .y = 3 },
-                        });
-
-                        if (is_content_focused) {
-                            try split_surf.apply_style(.{ .foreground_color = .from_theme(.info) });
-                            try split_surf.apply_style(.bold);
-                        } else {
-                            try split_surf.apply_style(.{ .foreground_color = .from_theme(.dim_text) });
-                        }
-                        try split_surf.draw_bufln(" ");
-                        try split_surf.draw_bufln(indicator);
-                        try split_surf.draw_bufln(" ");
-                        try split_surf.apply_style(.reset);
                     }
 
                     try self.file_tree.render(&status, self, app, tropes, temp);

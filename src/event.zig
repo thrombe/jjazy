@@ -362,12 +362,22 @@ pub const action_help = [_]struct {
         .action = .focus_file_tree_list,
         .help = "Focus file list",
     },
+    .{
+        .action = .focus_diff,
+        .help = "Focus diff pane",
+    },
+    .{
+        .action = .focus_log,
+        .help = "Focus change list",
+    },
 };
 
+pub const PaneFocus = enum { list, diff };
+
 pub const State = union(enum(u8)) {
-    log,
-    oplog,
-    evolog,
+    log: PaneFocus,
+    oplog: PaneFocus,
+    evolog: PaneFocus,
     file_tree: enum {
         list,
         diff,
@@ -435,8 +445,19 @@ pub const State = union(enum(u8)) {
         };
     }
 
+    pub fn is_diff_focused(self: @This()) bool {
+        return switch (self) {
+            .log, .oplog, .evolog => |focus| focus == .diff,
+            else => false,
+        };
+    }
+
     pub inline fn short_display(self: @This()) []const u8 {
         return switch (self) {
+            inline .log, .oplog, .evolog => |_p, t| switch (_p) {
+                inline .list => @tagName(t),
+                inline else => |p| @tagName(t) ++ "." ++ @tagName(p),
+            },
             inline .file_tree, .rebase, .duplicate => |_p, t| switch (_p) {
                 inline else => |p| @tagName(t) ++ "." ++ @tagName(p),
             },
@@ -544,6 +565,8 @@ pub const Action = union(enum) {
     toggle_file_tree_only_changed,
     focus_file_tree_content,
     focus_file_tree_list,
+    focus_diff,
+    focus_log,
 };
 
 pub const JujutsuServer = struct {
@@ -1177,7 +1200,7 @@ pub const App = struct {
     sleeper: *Sleeper,
     jj: *JujutsuServer,
 
-    state: State = .log,
+    state: State = .{ .log = .list },
     file_tree_from: ?Change = null,
     file_tree_diff_context: u32 = 30,
 
@@ -1414,9 +1437,12 @@ pub const App = struct {
         {
             defer map.reset();
             try map.for_states(&[_]State{
-                .log,
-                .oplog,
-                .evolog,
+                .{ .log = .list },
+                .{ .log = .diff },
+                .{ .oplog = .list },
+                .{ .oplog = .diff },
+                .{ .evolog = .list },
+                .{ .evolog = .diff },
                 .{ .file_tree = .list },
                 .{ .file_tree = .diff },
                 .{ .file_tree = .range_diff },
@@ -1460,9 +1486,12 @@ pub const App = struct {
         {
             defer map.reset();
             try map.for_states(&[_]State{
-                .log,
-                .oplog,
-                .evolog,
+                .{ .log = .list },
+                .{ .log = .diff },
+                .{ .oplog = .list },
+                .{ .oplog = .diff },
+                .{ .evolog = .list },
+                .{ .evolog = .diff },
                 .{ .file_tree = .list },
                 .{ .file_tree = .diff },
                 .{ .file_tree = .range_diff },
@@ -1511,9 +1540,12 @@ pub const App = struct {
         {
             defer map.reset();
             try map.for_states(&[_]State{
-                .log,
-                .oplog,
-                .evolog,
+                .{ .log = .list },
+                .{ .log = .diff },
+                .{ .oplog = .list },
+                .{ .oplog = .diff },
+                .{ .evolog = .list },
+                .{ .evolog = .diff },
                 .{ .file_tree = .list },
                 .{ .file_tree = .diff },
                 .{ .file_tree = .range_diff },
@@ -1610,9 +1642,12 @@ pub const App = struct {
         {
             defer map.reset();
             try map.for_states(&[_]State{
-                .log,
-                .oplog,
-                .evolog,
+                .{ .log = .list },
+                .{ .log = .diff },
+                .{ .oplog = .list },
+                .{ .oplog = .diff },
+                .{ .evolog = .list },
+                .{ .evolog = .diff },
                 .{ .file_tree = .list },
                 .{ .file_tree = .diff },
                 .{ .file_tree = .range_diff },
@@ -1719,9 +1754,12 @@ pub const App = struct {
         {
             defer map.reset();
             try map.for_states(&[_]State{
-                .log,
-                .oplog,
-                .evolog,
+                .{ .log = .list },
+                .{ .log = .diff },
+                .{ .oplog = .list },
+                .{ .oplog = .diff },
+                .{ .evolog = .list },
+                .{ .evolog = .diff },
                 .{ .rebase = .onto },
                 .{ .rebase = .after },
                 .{ .rebase = .before },
@@ -1900,86 +1938,101 @@ pub const App = struct {
         }
 
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'q' } },
             null,
             .send_quit_event,
         );
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'n' } },
             null,
             .switch_state_to_new,
         );
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'e' } },
             null,
             .jj_edit,
         );
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'g' } },
             null,
             .switch_state_to_git,
         );
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'r' } },
             null,
             .switch_state_to_rebase_onto,
         );
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'S', .mod = .{ .shift = true } } },
             null,
             .switch_state_to_squash,
         );
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'a' } },
             null,
             .switch_state_to_abandon,
         );
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'o' } },
             null,
             .switch_state_to_oplog,
         );
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'd' } },
             null,
             .switch_state_to_duplicate,
         );
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'b' } },
             null,
             .switch_state_to_bookmarks_view,
         );
         try map.add_one_for_state(
-            .log,
-            .{ .key = .{ .key = 'l' } },
+            .{ .log = .list },
+            .{ .key = .{ .key = 'L', .mod = .{ .shift = true } } },
             null,
             .switch_state_to_file_tree,
         );
+        {
+            defer map.reset();
+            try map.for_states(&[_]State{
+                .{ .log = .list },
+                .{ .log = .diff },
+                .{ .oplog = .list },
+                .{ .oplog = .diff },
+                .{ .evolog = .list },
+                .{ .evolog = .diff },
+            });
+            try map.add_one(
+                .{ .key = .{ .key = 'l' } },
+                null,
+                .focus_diff,
+            );
+            try map.add_one(
+                .{ .key = .{ .key = 'h' } },
+                null,
+                .focus_log,
+            );
+        }
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'v' } },
             null,
             .switch_state_to_evolog,
         );
         try map.add_one_for_state(
-            .log,
-            .{ .key = .{ .key = 'L' } },
-            null,
-            .start_range_diff,
-        );
-        try map.add_one_for_state(
-            .log,
-            .{ .key = .{ .key = 'L', .mod = .{ .shift = true } } },
+            .{ .log = .list },
+            .{ .key = .{ .key = '[', .mod = .{} } },
             null,
             .start_range_diff,
         );
@@ -2125,20 +2178,20 @@ pub const App = struct {
             .toggle_file_tree_only_changed,
         );
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 's' } },
             null,
             .jj_split,
         );
         try map.add_one_for_state(
-            .log,
+            .{ .log = .list },
             .{ .key = .{ .key = 'D', .mod = .{ .shift = true } } },
             null,
             .jj_describe,
         );
         {
             defer map.reset();
-            try map.for_state(.log);
+            try map.for_state(.{ .log = .list });
             try map.add_many(
                 &[_]Key{
                     .{ .key = .{ .key = ':', .mod = .{ .shift = true } } },
@@ -2255,7 +2308,7 @@ pub const App = struct {
             .{ .execute_command_in_input_buffer = .{ .interactive = true } },
         );
         try map.add_one_for_state(
-            .oplog,
+            .{ .oplog = .list },
             .{ .key = .{ .key = 'r' } },
             null,
             .apply_jj_op_restore,
@@ -3067,129 +3120,153 @@ pub const App = struct {
                     }
                     try self._send_event(.rerender);
                 },
-                .scroll => |target| switch (target.target) {
-                    .log => {
-                        if (target.pan) {
-                            switch (self.state) {
-                                .oplog => {
-                                    switch (target.dir) {
-                                        .up => self.renderer.oplog.skip_y = @max(0, self.renderer.oplog.skip_y - 1),
-                                        .down => self.renderer.oplog.skip_y += 1,
-                                    }
-                                },
-                                .evolog => {
-                                    switch (target.dir) {
-                                        .up => self.renderer.evolog.skip_y = @max(0, self.renderer.evolog.skip_y - 1),
-                                        .down => self.renderer.evolog.skip_y += 1,
-                                    }
-                                },
-                                .file_tree => |_| {
-                                    const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;
-                                    switch (target.dir) {
-                                        .up => tree.skip_y = @max(0, tree.skip_y - 1),
-                                        .down => tree.skip_y += 1,
-                                    }
-                                },
-                                else => {
-                                    switch (target.dir) {
-                                        .up => self.renderer.log.skip_y = @max(0, self.renderer.log.skip_y - 1),
-                                        .down => self.renderer.log.skip_y += 1,
-                                    }
-                                },
-                            }
-                        } else {
-                            switch (self.state) {
-                                .oplog => {
-                                    switch (target.dir) {
-                                        .up => self.renderer.oplog.y -= 1,
-                                        .down => self.renderer.oplog.y += 1,
-                                    }
-                                    try self._send_event(.op_update);
-                                },
-                                .evolog => {
-                                    switch (target.dir) {
-                                        .up => self.renderer.evolog.y -= 1,
-                                        .down => self.renderer.evolog.y += 1,
-                                    }
-                                    try self._send_event(.scroll_update);
-                                },
-                                .file_tree => |_| {
-                                    const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;
-                                    switch (target.dir) {
-                                        .up => tree.y -= 1,
-                                        .down => tree.y += 1,
-                                    }
-                                    const is_diff = self.state.is_file_tree_diff();
-                                    const only_changed = if (self.renderer.file_tree.cache.get(self.get_change_range(), .touch)) |list| list.only_changed else false;
-                                    try tree.update_focused_node(!is_diff, only_changed and is_diff);
-                                    try self._send_event(.file_show_scroll_update);
-                                },
-                                else => {
-                                    switch (target.dir) {
-                                        .up => self.renderer.log.y -= 1,
-                                        .down => self.renderer.log.y += 1,
-                                    }
-                                    try self._send_event(.scroll_update);
-                                },
-                            }
-                        }
-                    },
-                    .diff => {
-                        switch (self.state) {
-                            .oplog => {
-                                if (self.renderer.opshow.get(self.renderer.oplog.focused_op.hash, .touch)) |opshow| {
-                                    switch (target.dir) {
-                                        .up => opshow.y -= 10,
-                                        .down => opshow.y += 10,
-                                    }
-                                }
-                            },
-                            .file_tree => |_| {
-                                const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;
-                                if (tree.get_focused_file()) |focused_file| {
-                                    const res = self.get_file_tree_show_context(self.file_tree_from, if (tree.focused_node) |node| node.status else null);
-
-                                    const key_lookup = components_mod.FileShowSlate.Key{
-                                        .to = self.renderer.log.focused_change.hash,
-                                        .from = res.from_hash,
-                                        .path = focused_file,
-                                        .context = res.context,
-                                    };
-                                    if (self.renderer.file_show.filecache.get(key_lookup, .touch)) |cfile| {
+                .scroll => |scroll| {
+                    var target = scroll;
+                    if (self.state.is_diff_focused() and target.target == .log) {
+                        target.target = .diff;
+                    }
+                    switch (target.target) {
+                        .log => {
+                            if (target.pan) {
+                                switch (self.state) {
+                                    .oplog => {
                                         switch (target.dir) {
-                                            .up => cfile.y -= 10,
-                                            .down => cfile.y += 10,
+                                            .up => self.renderer.oplog.skip_y = @max(0, self.renderer.oplog.skip_y - 1),
+                                            .down => self.renderer.oplog.skip_y += 1,
+                                        }
+                                    },
+                                    .evolog => {
+                                        switch (target.dir) {
+                                            .up => self.renderer.evolog.skip_y = @max(0, self.renderer.evolog.skip_y - 1),
+                                            .down => self.renderer.evolog.skip_y += 1,
+                                        }
+                                    },
+                                    .file_tree => |_| {
+                                        const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;
+                                        switch (target.dir) {
+                                            .up => tree.skip_y = @max(0, tree.skip_y - 1),
+                                            .down => tree.skip_y += 1,
+                                        }
+                                    },
+                                    else => {
+                                        switch (target.dir) {
+                                            .up => self.renderer.log.skip_y = @max(0, self.renderer.log.skip_y - 1),
+                                            .down => self.renderer.log.skip_y += 1,
+                                        }
+                                    },
+                                }
+                            } else {
+                                switch (self.state) {
+                                    .oplog => {
+                                        switch (target.dir) {
+                                            .up => self.renderer.oplog.y -= 1,
+                                            .down => self.renderer.oplog.y += 1,
+                                        }
+                                        try self._send_event(.op_update);
+                                    },
+                                    .evolog => {
+                                        switch (target.dir) {
+                                            .up => self.renderer.evolog.y -= 1,
+                                            .down => self.renderer.evolog.y += 1,
+                                        }
+                                        try self._send_event(.scroll_update);
+                                    },
+                                    .file_tree => |_| {
+                                        const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;
+                                        switch (target.dir) {
+                                            .up => tree.y -= 1,
+                                            .down => tree.y += 1,
+                                        }
+                                        const is_diff = self.state.is_file_tree_diff();
+                                        const only_changed = if (self.renderer.file_tree.cache.get(self.get_change_range(), .touch)) |list| list.only_changed else false;
+                                        try tree.update_focused_node(!is_diff, only_changed and is_diff);
+                                        try self._send_event(.file_show_scroll_update);
+                                    },
+                                    else => {
+                                        switch (target.dir) {
+                                            .up => self.renderer.log.y -= 1,
+                                            .down => self.renderer.log.y += 1,
+                                        }
+                                        try self._send_event(.scroll_update);
+                                    },
+                                }
+                            }
+                        },
+                        .diff => {
+                            switch (self.state) {
+                                .oplog => {
+                                    if (self.renderer.opshow.get(self.renderer.oplog.focused_op.hash, .touch)) |opshow| {
+                                        switch (target.dir) {
+                                            .up => opshow.y -= 10,
+                                            .down => opshow.y += 10,
                                         }
                                     }
-                                }
-                            },
-                            .evolog => {
-                                if (self.renderer.diff.get(self.renderer.evolog.focused_change.hash, .touch)) |diff| {
-                                    switch (target.dir) {
-                                        .up => diff.y -= 10,
-                                        .down => diff.y += 10,
+                                },
+                                .file_tree => |_| {
+                                    const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;
+                                    if (tree.get_focused_file()) |focused_file| {
+                                        const res = self.get_file_tree_show_context(self.file_tree_from, if (tree.focused_node) |node| node.status else null);
+
+                                        const key_lookup = components_mod.FileShowSlate.Key{
+                                            .to = self.renderer.log.focused_change.hash,
+                                            .from = res.from_hash,
+                                            .path = focused_file,
+                                            .context = res.context,
+                                        };
+                                        if (self.renderer.file_show.filecache.get(key_lookup, .touch)) |cfile| {
+                                            switch (target.dir) {
+                                                .up => cfile.y -= 10,
+                                                .down => cfile.y += 10,
+                                            }
+                                        }
                                     }
-                                }
-                            },
-                            else => {
-                                if (self.renderer.diff.get(self.renderer.log.focused_change.hash, .touch)) |diff| {
-                                    switch (target.dir) {
-                                        .up => diff.y -= 10,
-                                        .down => diff.y += 10,
+                                },
+                                .evolog => {
+                                    if (self.renderer.diff.get(self.renderer.evolog.focused_change.hash, .touch)) |diff| {
+                                        switch (target.dir) {
+                                            .up => diff.y -= 10,
+                                            .down => diff.y += 10,
+                                        }
                                     }
-                                }
-                            },
-                        }
-                    },
-                    .bookmarks => {
-                        switch (target.dir) {
-                            .up => self.renderer.bookmarks.y -= 1,
-                            .down => self.renderer.bookmarks.y += 1,
-                        }
-                    },
+                                },
+                                else => {
+                                    if (self.renderer.diff.get(self.renderer.log.focused_change.hash, .touch)) |diff| {
+                                        switch (target.dir) {
+                                            .up => diff.y -= 10,
+                                            .down => diff.y += 10,
+                                        }
+                                    }
+                                },
+                            }
+                        },
+                        .bookmarks => {
+                            switch (target.dir) {
+                                .up => self.renderer.bookmarks.y -= 1,
+                                .down => self.renderer.bookmarks.y += 1,
+                            }
+                        },
+                    }
                 },
                 .search_next => try self._move_search(true, temp),
                 .search_prev => try self._move_search(false, temp),
+                .focus_diff => {
+                    self.state = switch (self.state) {
+                        .log => |_| .{ .log = .diff },
+                        .oplog => |_| .{ .oplog = .diff },
+                        .evolog => |_| .{ .evolog = .diff },
+                        else => self.state,
+                    };
+                    try self._send_event(.rerender);
+                },
+                .focus_log => {
+                    self.state = switch (self.state) {
+                        .log => |_| .{ .log = .list },
+                        .oplog => |_| .{ .oplog = .list },
+                        .evolog => |_| .{ .evolog = .list },
+                        else => self.state,
+                    };
+                    try self._send_event(.rerender);
+                },
                 .resize_master => |dir| switch (dir) {
                     .left => self.renderer.x_split -= 0.05,
                     .right => self.renderer.x_split += 0.05,
@@ -3238,12 +3315,12 @@ pub const App = struct {
                             if (self.file_tree_from != null) {
                                 self.state = .log_range_diff;
                             } else {
-                                self.state = .log;
+                                self.state = .{ .log = .list };
                             }
                         },
                         else => {
                             self.file_tree_from = null;
-                            self.state = .log;
+                            self.state = .{ .log = .list };
                         },
                     }
                 },
@@ -3290,7 +3367,7 @@ pub const App = struct {
                     try self.renderer.log.selected_changes.put(self.renderer.log.focused_change, {});
                 },
                 .switch_state_to_oplog => {
-                    self.state = .oplog;
+                    self.state = .{ .oplog = .list };
                     self.renderer.oplog.limit = self.renderer.oplog.calc_limit(.{ .y = 0 });
                     try self.jj_request(.{ .oplog = .{ .n = self.renderer.oplog.limit, .reset_pos = true } });
                 },
@@ -3306,7 +3383,7 @@ pub const App = struct {
                     self.state = .{ .bookmark = .view_goto };
                 },
                 .switch_state_to_evolog => {
-                    self.state = .evolog;
+                    self.state = .{ .evolog = .list };
                     try self.jj_request(.{ .evolog = self.renderer.log.focused_change });
                 },
                 .switch_state_to_file_tree => {
@@ -3378,7 +3455,7 @@ pub const App = struct {
                 .apply_jj_rebase => |v| {
                     defer {
                         self.renderer.log.selected_changes.clearRetainingCapacity();
-                        self.state = .log;
+                        self.state = .{ .log = .list };
                     }
 
                     var cmd = utils_mod.Command.init(self.alloc);
@@ -3417,7 +3494,7 @@ pub const App = struct {
                 .apply_jj_abandon => |v| {
                     defer {
                         self.renderer.log.selected_changes.clearRetainingCapacity();
-                        self.state = .log;
+                        self.state = .{ .log = .list };
                     }
 
                     var cmd = utils_mod.Command.init(self.alloc);
@@ -3438,7 +3515,7 @@ pub const App = struct {
                 .apply_jj_squash => |v| {
                     defer {
                         self.renderer.log.selected_changes.clearRetainingCapacity();
-                        self.state = .log;
+                        self.state = .{ .log = .list };
                     }
 
                     var cmd = utils_mod.Command.init(self.alloc);
@@ -3467,7 +3544,7 @@ pub const App = struct {
                 .apply_jj_new => {
                     defer {
                         self.renderer.log.selected_changes.clearRetainingCapacity();
-                        self.state = .log;
+                        self.state = .{ .log = .list };
                     }
 
                     var cmd = utils_mod.Command.init(self.alloc);
@@ -3488,7 +3565,7 @@ pub const App = struct {
                 .execute_command_in_input_buffer => |e| {
                     defer {
                         self.renderer.text_input.reset();
-                        self.state = .log;
+                        self.state = .{ .log = .list };
                         self.renderer.show_help = false;
                     }
 
@@ -3538,7 +3615,7 @@ pub const App = struct {
                 .apply_jj_duplicate => {
                     defer {
                         self.renderer.log.selected_changes.clearRetainingCapacity();
-                        self.state = .log;
+                        self.state = .{ .log = .list };
                     }
 
                     var cmd = utils_mod.Command.init(self.alloc);
@@ -3571,7 +3648,7 @@ pub const App = struct {
                 .apply_bookmark_goto => {
                     defer {
                         self.renderer.text_input.reset();
-                        self.state = .log;
+                        self.state = .{ .log = .list };
                     }
 
                     const row = self.renderer.bookmarks.selected orelse return;
@@ -3585,7 +3662,7 @@ pub const App = struct {
                 .new_commit_from_bookmark => {
                     defer {
                         self.renderer.text_input.reset();
-                        self.state = .log;
+                        self.state = .{ .log = .list };
                     }
 
                     const row = self.renderer.bookmarks.selected orelse return;
@@ -3604,7 +3681,7 @@ pub const App = struct {
                     } });
                 },
                 .move_bookmark_to_selected => |v| {
-                    defer self.state = .log;
+                    defer self.state = .{ .log = .list };
                     const row = self.renderer.bookmarks.selected orelse return;
 
                     var cmd = utils_mod.Command.init(self.alloc);
@@ -3624,7 +3701,7 @@ pub const App = struct {
                     try self.jj_request(.{ .command = .{ .cmd = cmd, .refresh_log = true, .refresh_bookmark = true } });
                 },
                 .apply_jj_bookmark_delete => {
-                    defer self.state = .log;
+                    defer self.state = .{ .log = .list };
                     const row = self.renderer.bookmarks.selected orelse return;
                     var cmd = utils_mod.Command.init(self.alloc);
                     errdefer cmd.deinit();
@@ -3632,7 +3709,7 @@ pub const App = struct {
                     try self.jj_request(.{ .command = .{ .cmd = cmd, .refresh_log = true, .refresh_bookmark = true } });
                 },
                 .apply_jj_bookmark_forget => |v| {
-                    defer self.state = .log;
+                    defer self.state = .{ .log = .list };
                     const row = self.renderer.bookmarks.selected orelse return;
 
                     var cmd = utils_mod.Command.init(self.alloc);
@@ -3647,7 +3724,7 @@ pub const App = struct {
                 .apply_jj_bookmark_create_from_input_buffer_on_selected_change => {
                     defer {
                         self.renderer.text_input.reset();
-                        self.state = .log;
+                        self.state = .{ .log = .list };
                     }
 
                     var cmd = utils_mod.Command.init(self.alloc);
@@ -3665,7 +3742,7 @@ pub const App = struct {
                 .apply_jj_git_fetch_new => {
                     defer {
                         self.renderer.text_input.reset();
-                        self.state = .log;
+                        self.state = .{ .log = .list };
                     }
                     var req = JujutsuServer.Request{
                         .git_fetch = .{
@@ -3680,7 +3757,7 @@ pub const App = struct {
                     }
                 },
                 .apply_jj_git_fetch => {
-                    defer self.state = .log;
+                    defer self.state = .{ .log = .list };
                     var req = JujutsuServer.Request{
                         .git_fetch = .{
                             .branch = null,
@@ -3698,7 +3775,7 @@ pub const App = struct {
                     try self.jj_toasted_request(req, "Fetching from remote...");
                 },
                 .apply_jj_git_push_selected => |v| {
-                    defer self.state = .log;
+                    defer self.state = .{ .log = .list };
                     const row = self.renderer.bookmarks.selected orelse return;
                     if (row.conflict) {
                         try self._toast(.{ .err = error.ConflictedBookmark }, try self.alloc.dupe(u8, "Resolve bookmark conflict before pushing"));

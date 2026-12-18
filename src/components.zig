@@ -549,10 +549,153 @@ pub const HelpSlate = struct {
 
 const JjazyLogs = struct {};
 
+pub const ContentMatch = struct {
+    line: i32,
+    start: u32,
+    end: u32,
+};
+
+pub const ContentSearch = struct {
+    query_hash: u64 = 0,
+    content_ptr: usize = 0,
+    content_len: usize = 0,
+    matches: std.ArrayListUnmanaged(ContentMatch) = .empty,
+    current: usize = 0,
+    viewport_height: i32 = 0,
+
+    fn deinit(self: *@This(), alloc: std.mem.Allocator) void {
+        self.matches.deinit(alloc);
+    }
+};
+
+fn plainLine(width_table: *unicode_mod.WidthTable, line: []const u8, out: *std.ArrayList(u8)) !void {
+    out.clearRetainingCapacity();
+    var it = try term_mod.TermStyledGraphemeIterator.init(width_table, line);
+    while (try it.next()) |token| {
+        // Skip escape sequences / control codes.
+        if (token.codepoint != null) continue;
+        try out.appendSlice(token.grapheme);
+    }
+}
+
+fn updateContentSearch(
+    searcher: *search_mod.SublimeSearcher,
+    alloc: std.mem.Allocator,
+    search: *ContentSearch,
+    content: []const u8,
+    query: []const u8,
+    width_table: *unicode_mod.WidthTable,
+) !bool {
+    const query_hash = std.hash.Wyhash.hash(0, query);
+    const content_ptr = @intFromPtr(content.ptr);
+    if (search.query_hash == query_hash and
+        search.content_ptr == content_ptr and
+        search.content_len == content.len)
+    {
+        return false;
+    }
+    search.query_hash = query_hash;
+    search.content_ptr = content_ptr;
+    search.content_len = content.len;
+    search.matches.clearRetainingCapacity();
+    search.current = 0;
+
+    if (query.len == 0) return true;
+
+    var plain = std.ArrayList(u8).init(alloc);
+    defer plain.deinit();
+
+    var line_it = utils_mod.LineIterator.init(content);
+    var line_no: i32 = 0;
+    while (line_it.next()) |line| : (line_no += 1) {
+        try plainLine(width_table, line, &plain);
+        const m = try searcher.best_match(plain.items, query, .insensitive) orelse continue;
+        if (m.matches.len == 0) continue;
+        try search.matches.append(alloc, .{
+            .line = line_no,
+            .start = m.matches[0],
+            .end = m.matches[m.matches.len - 1] + 1,
+        });
+    }
+
+    return true;
+}
+
+fn moveContentSearch(
+    searcher: *search_mod.SublimeSearcher,
+    alloc: std.mem.Allocator,
+    search: *ContentSearch,
+    content: []const u8,
+    query: []const u8,
+    next: bool,
+    width_table: *unicode_mod.WidthTable,
+) !void {
+    _ = try updateContentSearch(searcher, alloc, search, content, query, width_table);
+    if (search.matches.items.len == 0) return;
+
+    if (next) {
+        if (search.current + 1 >= search.matches.items.len) return;
+        search.current += 1;
+    } else {
+        if (search.current == 0) return;
+        search.current -= 1;
+    }
+}
+
+fn drawContentLine(
+    surface: *Surface,
+    line: []const u8,
+    match: ?ContentMatch,
+    current: bool,
+    width_table: *unicode_mod.WidthTable,
+    scratch: *std.ArrayList(u8),
+) !void {
+    const m = match orelse {
+        try surface.draw_bufln(line);
+        return;
+    };
+
+    const Style = term_mod.TermStyledGraphemeIterator.Style;
+
+    scratch.clearRetainingCapacity();
+    var it = try term_mod.TermStyledGraphemeIterator.init(width_table, line);
+    var plain: u32 = 0;
+    var highlighting = false;
+    while (try it.next()) |token| {
+        if (token.codepoint != null) {
+            try scratch.appendSlice(token.grapheme);
+            continue;
+        }
+
+        const start = plain;
+        const end = plain + @as(u32, @intCast(token.grapheme.len));
+        if (!highlighting and start <= m.start and end > m.start) {
+            // Current match: inverted background. Other matches: underlined.
+            const on: Style = if (current) .invert else .underline;
+            try on.write_to(scratch.writer());
+            highlighting = true;
+        }
+        try scratch.appendSlice(token.grapheme);
+        plain = end;
+        if (highlighting and plain >= m.end) {
+            // Turn off only the highlight, preserving bat/delta colors.
+            const off: Style = if (current) .no_invert else .no_underline;
+            try off.write_to(scratch.writer());
+            highlighting = false;
+        }
+    }
+    if (highlighting) {
+        const off: Style = if (current) .no_invert else .no_underline;
+        try off.write_to(scratch.writer());
+    }
+    try surface.draw_bufln(scratch.items);
+}
+
 fn DiffSlate(Op: type) type {
     return struct {
         alloc: std.mem.Allocator,
         cache: Cache,
+        searcher: search_mod.SublimeSearcher,
         context: u32 = 3,
 
         const Hash = struct {
@@ -563,10 +706,13 @@ fn DiffSlate(Op: type) type {
             y: i32 = 0,
             buf: jj_mod.Formatted = .{},
             status: jj_mod.Formatted = .{},
+            search: ContentSearch = .{},
 
             fn deinit(self: *const @This(), alloc: std.mem.Allocator) void {
                 alloc.free(self.buf.buf);
                 alloc.free(self.status.buf);
+                var search = self.search;
+                search.deinit(alloc);
             }
         };
         const Cache = utils_mod.DllLruCache(Hash, Diff, .{ .ptr = .follow });
@@ -576,6 +722,7 @@ fn DiffSlate(Op: type) type {
                 e.val.deinit(self.alloc);
             }
             self.cache.deinit();
+            self.searcher.deinit();
         }
 
         pub fn put(self: *@This(), hash: Op.Hash, context: u32, val: Diff) !void {
@@ -590,12 +737,53 @@ fn DiffSlate(Op: type) type {
             return try self.cache.getOrPut(.{ .hash = hash, .context = context });
         }
 
+        fn update_search(self: *@This(), diff: *Diff, query: []const u8, width_table: *unicode_mod.WidthTable) !bool {
+            return updateContentSearch(&self.searcher, self.alloc, &diff.search, diff.buf.buf, query, width_table);
+        }
+
+        fn scroll_to_match(self: *@This(), diff: *Diff) void {
+            _ = self;
+            if (diff.search.matches.items.len == 0) return;
+            const match = diff.search.matches.items[diff.search.current];
+            const offset = if (diff.search.viewport_height > 0) @divTrunc(diff.search.viewport_height, 2) else 3;
+            diff.y = @max(0, cast(i32, diff.status.height) + match.line - offset);
+        }
+
+        pub fn move_search(self: *@This(), diff: *Diff, query: []const u8, next: bool, width_table: *unicode_mod.WidthTable) !void {
+            try moveContentSearch(&self.searcher, self.alloc, &diff.search, diff.buf.buf, query, next, width_table);
+            self.scroll_to_match(diff);
+        }
+
         fn render(self: *@This(), surface: *Surface, app: *App, focused: Op) !void {
-            _ = app;
             defer while (self.cache.retaining_pop(100)) |diff| {
                 diff.val.deinit(self.alloc);
             };
             if (self.get(focused.hash, .touch)) |diff| {
+                const state = app.state;
+                const query = app.renderer.text_input.text.items;
+                const width_table = &surface.screen.unicode_width_table;
+
+                if (state.is_diff_focused() and (state.is_diff_search() or query.len > 0)) {
+                    var heading_buf: [64]u8 = undefined;
+                    var heading: []const u8 = " Search ";
+                    if (diff.search.matches.items.len > 0) {
+                        heading = try std.fmt.bufPrint(&heading_buf, " Search [{d}/{d}] ", .{ diff.search.current + 1, diff.search.matches.items.len });
+                    }
+
+                    var search_box = try surface.split_y(-3, .none, .top);
+                    try search_box.clear();
+                    try search_box.draw_border(symbols.thin.rounded);
+                    try search_box.draw_border_heading(heading);
+                    try app.renderer.text_input.draw(&search_box, state.is_diff_search());
+                }
+
+                diff.search.viewport_height = surface.region.size.y;
+                if (state.is_diff_focused()) {
+                    if (try self.update_search(diff, query, width_table)) {
+                        self.scroll_to_match(diff);
+                    }
+                }
+
                 diff.y = @max(0, diff.y);
                 // +2 just so it is visually obvious in the UI that the diff has ended
                 diff.y = @min(diff.y, cast(i32, diff.buf.height + diff.status.height) - surface.region.size.y + 2);
@@ -613,13 +801,29 @@ fn DiffSlate(Op: type) type {
                 }
                 if (surface.is_full()) return;
 
+                var scratch = std.ArrayList(u8).init(self.alloc);
+                defer scratch.deinit();
+
                 it = utils_mod.LineIterator.init(diff.buf.buf);
+                var i: i32 = 0;
+                var match_index: usize = 0;
                 while (it.next()) |line| {
+                    defer i += 1;
                     if (surface.y < skip_y) {
                         skip_y -= 1;
                         continue;
                     }
-                    try surface.draw_bufln(line);
+
+                    while (match_index < diff.search.matches.items.len and diff.search.matches.items[match_index].line < i) {
+                        match_index += 1;
+                    }
+                    const match: ?ContentMatch = if (state.is_diff_focused() and match_index < diff.search.matches.items.len and diff.search.matches.items[match_index].line == i)
+                        diff.search.matches.items[match_index]
+                    else
+                        null;
+                    const is_current = match != null and match_index == diff.search.current;
+
+                    try drawContentLine(surface, line, match, is_current, width_table, &scratch);
 
                     if (surface.is_full()) break;
                 }
@@ -1882,12 +2086,6 @@ pub const FileShowSlate = struct {
         context: u32,
     };
 
-    pub const ContentMatch = struct {
-        line: i32,
-        start: u32,
-        end: u32,
-    };
-
     pub const CachedFile = struct {
         y: i32 = 0,
         len: i32 = 0,
@@ -1896,12 +2094,7 @@ pub const FileShowSlate = struct {
         diff_len: i32 = 0,
         diff: ?[]const u8 = null,
 
-        search_query_hash: u64 = 0,
-        search_content_ptr: usize = 0,
-        search_content_len: usize = 0,
-        search_matches: std.ArrayListUnmanaged(ContentMatch) = .empty,
-        search_current: usize = 0,
-        viewport_height: i32 = 0,
+        search: ContentSearch = .{},
     };
     const FileCache = utils_mod.DllLruCache(Key, CachedFile, .{ .ptr = .follow });
 
@@ -1910,120 +2103,19 @@ pub const FileShowSlate = struct {
             self.alloc.free(e.key.path);
             if (e.val.content) |content| self.alloc.free(content);
             if (e.val.diff) |diff| self.alloc.free(diff);
-            var search_matches = e.val.search_matches;
-            search_matches.deinit(self.alloc);
+            var search = e.val.search;
+            search.deinit(self.alloc);
         }
         self.filecache.deinit();
         self.searcher.deinit();
     }
 
-    fn plain_line(width_table: *unicode_mod.WidthTable, line: []const u8, out: *std.ArrayList(u8)) !void {
-        out.clearRetainingCapacity();
-        var it = try term_mod.TermStyledGraphemeIterator.init(width_table, line);
-        while (try it.next()) |token| {
-            // Skip escape sequences / control codes.
-            if (token.codepoint != null) continue;
-            try out.appendSlice(token.grapheme);
-        }
-    }
-
-    fn update_search(self: *@This(), cfile: *CachedFile, content: []const u8, query: []const u8, width_table: *unicode_mod.WidthTable) !bool {
-        const query_hash = std.hash.Wyhash.hash(0, query);
-        const content_ptr = @intFromPtr(content.ptr);
-        if (cfile.search_query_hash == query_hash and
-            cfile.search_content_ptr == content_ptr and
-            cfile.search_content_len == content.len)
-        {
-            return false;
-        }
-        cfile.search_query_hash = query_hash;
-        cfile.search_content_ptr = content_ptr;
-        cfile.search_content_len = content.len;
-        cfile.search_matches.clearRetainingCapacity();
-        cfile.search_current = 0;
-
-        if (query.len == 0) return true;
-
-        var plain = std.ArrayList(u8).init(self.alloc);
-        defer plain.deinit();
-
-        var line_it = utils_mod.LineIterator.init(content);
-        var line_no: i32 = 0;
-        while (line_it.next()) |line| : (line_no += 1) {
-            try plain_line(width_table, line, &plain);
-            const m = try self.searcher.best_match(plain.items, query, .insensitive) orelse continue;
-            if (m.matches.len == 0) continue;
-            try cfile.search_matches.append(self.alloc, .{
-                .line = line_no,
-                .start = m.matches[0],
-                .end = m.matches[m.matches.len - 1] + 1,
-            });
-        }
-
-        return true;
-    }
-
-    fn scroll_to_match(cfile: *CachedFile) void {
-        if (cfile.search_matches.items.len == 0) return;
-        const match = cfile.search_matches.items[cfile.search_current];
-        const offset = if (cfile.viewport_height > 0) @divTrunc(cfile.viewport_height, 2) else 3;
-        cfile.y = @max(0, match.line - offset);
-    }
-
     pub fn move_search(self: *@This(), cfile: *CachedFile, content: []const u8, query: []const u8, next: bool, width_table: *unicode_mod.WidthTable) !void {
-        _ = try self.update_search(cfile, content, query, width_table);
-        if (cfile.search_matches.items.len == 0) return;
-
-        if (next) {
-            if (cfile.search_current + 1 >= cfile.search_matches.items.len) return;
-            cfile.search_current += 1;
-        } else {
-            if (cfile.search_current == 0) return;
-            cfile.search_current -= 1;
-        }
-        scroll_to_match(cfile);
-    }
-
-    fn draw_line(surface: *Surface, line: []const u8, match: ?ContentMatch, current: bool, width_table: *unicode_mod.WidthTable, scratch: *std.ArrayList(u8)) !void {
-        const m = match orelse {
-            try surface.draw_bufln(line);
-            return;
-        };
-
-        const Style = term_mod.TermStyledGraphemeIterator.Style;
-
-        scratch.clearRetainingCapacity();
-        var it = try term_mod.TermStyledGraphemeIterator.init(width_table, line);
-        var plain: u32 = 0;
-        var highlighting = false;
-        while (try it.next()) |token| {
-            if (token.codepoint != null) {
-                try scratch.appendSlice(token.grapheme);
-                continue;
-            }
-
-            const start = plain;
-            const end = plain + @as(u32, @intCast(token.grapheme.len));
-            if (!highlighting and start <= m.start and end > m.start) {
-                // Current match: inverted background. Other matches: underlined.
-                const on: Style = if (current) .invert else .underline;
-                try on.write_to(scratch.writer());
-                highlighting = true;
-            }
-            try scratch.appendSlice(token.grapheme);
-            plain = end;
-            if (highlighting and plain >= m.end) {
-                // Turn off only the highlight, preserving bat/delta colors.
-                const off: Style = if (current) .no_invert else .no_underline;
-                try off.write_to(scratch.writer());
-                highlighting = false;
-            }
-        }
-        if (highlighting) {
-            const off: Style = if (current) .no_invert else .no_underline;
-            try off.write_to(scratch.writer());
-        }
-        try surface.draw_bufln(scratch.items);
+        try moveContentSearch(&self.searcher, self.alloc, &cfile.search, content, query, next, width_table);
+        if (cfile.search.matches.items.len == 0) return;
+        const match = cfile.search.matches.items[cfile.search.current];
+        const offset = if (cfile.search.viewport_height > 0) @divTrunc(cfile.search.viewport_height, 2) else 3;
+        cfile.y = @max(0, match.line - offset);
     }
 
     fn render(self: *@This(), surface: *Surface, app: *App, to: jj_mod.Change, from: ?jj_mod.Change, focused_file: ?[]const u8, context: u32) !void {
@@ -2042,8 +2134,8 @@ pub const FileShowSlate = struct {
             self.alloc.free(e.key.path);
             if (e.val.content) |buf| self.alloc.free(buf);
             if (e.val.diff) |buf| self.alloc.free(buf);
-            var search_matches = e.val.search_matches;
-            search_matches.deinit(self.alloc);
+            var search = e.val.search;
+            search.deinit(self.alloc);
         };
 
         if (self.filecache.get(key, .touch)) |cfile| {
@@ -2064,9 +2156,13 @@ pub const FileShowSlate = struct {
             };
 
             const width_table = &surface.screen.unicode_width_table;
-            cfile.viewport_height = surface.region.size.y;
-            if (content_focused and try self.update_search(cfile, content, app.renderer.text_input.text.items, width_table)) {
-                scroll_to_match(cfile);
+            cfile.search.viewport_height = surface.region.size.y;
+            if (content_focused and try updateContentSearch(&self.searcher, self.alloc, &cfile.search, content, app.renderer.text_input.text.items, width_table)) {
+                if (cfile.search.matches.items.len > 0) {
+                    const match = cfile.search.matches.items[cfile.search.current];
+                    const offset = if (cfile.search.viewport_height > 0) @divTrunc(cfile.search.viewport_height, 2) else 3;
+                    cfile.y = @max(0, match.line - offset);
+                }
             }
 
             cfile.y = @max(0, cfile.y);
@@ -2082,16 +2178,16 @@ pub const FileShowSlate = struct {
                 defer i += 1;
                 if (i < cfile.y) continue;
 
-                while (match_index < cfile.search_matches.items.len and cfile.search_matches.items[match_index].line < i) {
+                while (match_index < cfile.search.matches.items.len and cfile.search.matches.items[match_index].line < i) {
                     match_index += 1;
                 }
-                const match: ?ContentMatch = if (content_focused and match_index < cfile.search_matches.items.len and cfile.search_matches.items[match_index].line == i)
-                    cfile.search_matches.items[match_index]
+                const match: ?ContentMatch = if (content_focused and match_index < cfile.search.matches.items.len and cfile.search.matches.items[match_index].line == i)
+                    cfile.search.matches.items[match_index]
                 else
                     null;
-                const is_current = match != null and match_index == cfile.search_current;
+                const is_current = match != null and match_index == cfile.search.current;
 
-                try draw_line(surface, line, match, is_current, width_table, &scratch);
+                try drawContentLine(surface, line, match, is_current, width_table, &scratch);
                 if (surface.is_full()) break;
             }
         } else {
@@ -2180,10 +2276,12 @@ pub const Renderer = struct {
             .diff = .{
                 .alloc = alloc,
                 .cache = .init(alloc),
+                .searcher = .init(alloc, .{}),
             },
             .opshow = .{
                 .alloc = alloc,
                 .cache = .init(alloc),
+                .searcher = .init(alloc, .{}),
             },
             .file_tree = .{
                 .alloc = alloc,
@@ -2394,8 +2492,8 @@ pub const Renderer = struct {
                                     .context = res.context,
                                 };
                                 if (self.file_show.filecache.get(key, .touch)) |cfile| {
-                                    if (cfile.search_matches.items.len > 0) {
-                                        heading = try std.fmt.allocPrint(temp, " Search [{d}/{d}] ", .{ cfile.search_current + 1, cfile.search_matches.items.len });
+                                    if (cfile.search.matches.items.len > 0) {
+                                        heading = try std.fmt.allocPrint(temp, " Search [{d}/{d}] ", .{ cfile.search.current + 1, cfile.search.matches.items.len });
                                     }
                                 }
                             }

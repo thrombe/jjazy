@@ -372,7 +372,7 @@ pub const action_help = [_]struct {
     },
 };
 
-pub const PaneFocus = enum { list, diff };
+pub const PaneFocus = enum { list, diff, diff_search };
 
 pub const State = union(enum(u8)) {
     log: PaneFocus,
@@ -447,7 +447,14 @@ pub const State = union(enum(u8)) {
 
     pub fn is_diff_focused(self: @This()) bool {
         return switch (self) {
-            .log, .oplog, .evolog => |focus| focus == .diff,
+            .log, .oplog, .evolog => |focus| focus != .list,
+            else => false,
+        };
+    }
+
+    pub fn is_diff_search(self: @This()) bool {
+        return switch (self) {
+            .log, .oplog, .evolog => |focus| focus == .diff_search,
             else => false,
         };
     }
@@ -2095,6 +2102,9 @@ pub const App = struct {
                 .{ .file_tree = .list_content },
                 .{ .file_tree = .diff_content },
                 .{ .file_tree = .range_diff_content },
+                .{ .log = .diff },
+                .{ .oplog = .diff },
+                .{ .evolog = .diff },
             });
             try map.add_many(
                 &[_]Key{
@@ -2283,6 +2293,9 @@ pub const App = struct {
                 .{ .file_tree = .list_content_search },
                 .{ .file_tree = .diff_content_search },
                 .{ .file_tree = .range_diff_content_search },
+                .{ .log = .diff_search },
+                .{ .oplog = .diff_search },
+                .{ .evolog = .diff_search },
             });
             try map.add_one(
                 .{ .functional = .{ .key = .escape } },
@@ -2381,6 +2394,9 @@ pub const App = struct {
                 .{ .file_tree = .list_content },
                 .{ .file_tree = .diff_content },
                 .{ .file_tree = .range_diff_content },
+                .{ .log = .diff },
+                .{ .oplog = .diff },
+                .{ .evolog = .diff },
             });
             try map.add_one(
                 .{ .key = .{ .key = '/', .mod = .{} } },
@@ -2577,6 +2593,24 @@ pub const App = struct {
                 },
                 else => {},
             },
+            .log => |focus| {
+                if (focus != .diff) return;
+                const diff = self.renderer.diff.get(self.renderer.log.focused_change.hash, .touch) orelse return;
+                try self.renderer.diff.move_search(diff, self.renderer.text_input.text.items, next, &self.renderer.screen.unicode_width_table);
+                try self._send_event(.rerender);
+            },
+            .oplog => |focus| {
+                if (focus != .diff) return;
+                const diff = self.renderer.opshow.get(self.renderer.oplog.focused_op.hash, .touch) orelse return;
+                try self.renderer.opshow.move_search(diff, self.renderer.text_input.text.items, next, &self.renderer.screen.unicode_width_table);
+                try self._send_event(.rerender);
+            },
+            .evolog => |focus| {
+                if (focus != .diff) return;
+                const diff = self.renderer.diff.get(self.renderer.evolog.focused_change.hash, .touch) orelse return;
+                try self.renderer.diff.move_search(diff, self.renderer.text_input.text.items, next, &self.renderer.screen.unicode_width_table);
+                try self._send_event(.rerender);
+            },
             else => {},
         }
     }
@@ -2651,7 +2685,10 @@ pub const App = struct {
                     .show_help = true,
                 },
             },
-            .oplog, .evolog, .log => .{},
+            .oplog, .evolog, .log => |focus| switch (focus) {
+                .diff_search => .{ .input_text = true },
+                else => .{},
+            },
             .file_tree => |state| switch (state) {
                 .list, .diff, .range_diff, .list_content, .diff_content, .range_diff_content => .{},
                 .list_search, .diff_search, .range_diff_search => .{
@@ -2981,6 +3018,18 @@ pub const App = struct {
                             },
                             else => {},
                         },
+                        .log => |focus| if (focus == .diff) {
+                            self.state = .{ .log = .diff_search };
+                            return;
+                        },
+                        .oplog => |focus| if (focus == .diff) {
+                            self.state = .{ .oplog = .diff_search };
+                            return;
+                        },
+                        .evolog => |focus| if (focus == .diff) {
+                            self.state = .{ .evolog = .diff_search };
+                            return;
+                        },
                         .file_tree => |s| switch (s) {
                             .list => {
                                 self.state = .{ .file_tree = .list_search };
@@ -3041,6 +3090,18 @@ pub const App = struct {
                                 return;
                             },
                             else => {},
+                        },
+                        .log => |focus| if (focus == .diff_search) {
+                            self.state = .{ .log = .diff };
+                            return;
+                        },
+                        .oplog => |focus| if (focus == .diff_search) {
+                            self.state = .{ .oplog = .diff };
+                            return;
+                        },
+                        .evolog => |focus| if (focus == .diff_search) {
+                            self.state = .{ .evolog = .diff };
+                            return;
                         },
                         .file_tree => |s| switch (s) {
                             .list_content_search => {
@@ -3250,21 +3311,25 @@ pub const App = struct {
                 .search_next => try self._move_search(true, temp),
                 .search_prev => try self._move_search(false, temp),
                 .focus_diff => {
+                    const old = self.state;
                     self.state = switch (self.state) {
                         .log => |_| .{ .log = .diff },
                         .oplog => |_| .{ .oplog = .diff },
                         .evolog => |_| .{ .evolog = .diff },
                         else => self.state,
                     };
+                    if (!std.meta.eql(old, self.state)) self.renderer.text_input.reset();
                     try self._send_event(.rerender);
                 },
                 .focus_log => {
+                    const old = self.state;
                     self.state = switch (self.state) {
                         .log => |_| .{ .log = .list },
                         .oplog => |_| .{ .oplog = .list },
                         .evolog => |_| .{ .evolog = .list },
                         else => self.state,
                     };
+                    if (!std.meta.eql(old, self.state)) self.renderer.text_input.reset();
                     try self._send_event(.rerender);
                 },
                 .resize_master => |dir| switch (dir) {

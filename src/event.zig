@@ -370,14 +370,26 @@ pub const action_help = [_]struct {
         .action = .focus_log,
         .help = "Focus change list",
     },
+    .{
+        .action = .start_yank,
+        .help = "Yank",
+    },
+    .{
+        .action = .yank_commit,
+        .help = "Yank commit id",
+    },
+    .{
+        .action = .yank_change,
+        .help = "Yank change id",
+    },
 };
 
-pub const PaneFocus = enum { list, diff, diff_search };
+pub const LogMode = enum { list, diff, diff_search, yank };
 
 pub const State = union(enum(u8)) {
-    log: PaneFocus,
-    oplog: PaneFocus,
-    evolog: PaneFocus,
+    log: LogMode,
+    oplog: LogMode,
+    evolog: LogMode,
     file_tree: enum {
         list,
         diff,
@@ -447,7 +459,7 @@ pub const State = union(enum(u8)) {
 
     pub fn is_diff_focused(self: @This()) bool {
         return switch (self) {
-            .log, .oplog, .evolog => |focus| focus != .list,
+            .log, .oplog, .evolog => |focus| focus == .diff or focus == .diff_search,
             else => false,
         };
     }
@@ -574,6 +586,9 @@ pub const Action = union(enum) {
     focus_file_tree_list,
     focus_diff,
     focus_log,
+    start_yank,
+    yank_commit,
+    yank_change,
 };
 
 pub const JujutsuServer = struct {
@@ -2033,6 +2048,31 @@ pub const App = struct {
         }
         try map.add_one_for_state(
             .{ .log = .list },
+            .{ .key = .{ .key = 'y' } },
+            null,
+            .start_yank,
+        );
+        {
+            defer map.reset();
+            try map.for_state(.{ .log = .yank });
+            try map.add_one(
+                .{ .key = .{ .key = 'y' } },
+                null,
+                .yank_commit,
+            );
+            try map.add_one(
+                .{ .key = .{ .key = 'c' } },
+                null,
+                .yank_change,
+            );
+            try map.add_one(
+                .{ .functional = .{ .key = .escape } },
+                null,
+                .go_back_a_mode,
+            );
+        }
+        try map.add_one_for_state(
+            .{ .log = .list },
             .{ .key = .{ .key = 'v' } },
             null,
             .switch_state_to_evolog,
@@ -2561,6 +2601,26 @@ pub const App = struct {
         return event;
     }
 
+    fn _copyToClipboard(self: *@This(), text: []const u8) !void {
+        // OSC 52: ask the terminal to put this on the system clipboard.
+        var encoded_buf: [64]u8 = undefined;
+        const encoded_len = std.base64.standard.Encoder.calcSize(text.len);
+        std.debug.assert(encoded_len <= encoded_buf.len);
+        const encoded = std.base64.standard.Encoder.encode(encoded_buf[0..encoded_len], text);
+
+        var seq_buf: [96]u8 = undefined;
+        const seq = try std.fmt.bufPrint(&seq_buf, "\x1B]52;c;{s}\x07", .{encoded});
+        try self.renderer.screen.term.tty.writeAll(seq);
+    }
+
+    fn _yankFocused(self: *@This(), kind: enum { commit, change }) !void {
+        const change = self.renderer.log.focused_change;
+        try self._copyToClipboard(switch (kind) {
+            .commit => change.hash[0..],
+            .change => change.id[0..],
+        });
+    }
+
     fn _move_search(self: *@This(), next: bool, temp: std.mem.Allocator) !void {
         switch (self.state) {
             .file_tree => |state| switch (state) {
@@ -2928,6 +2988,7 @@ pub const App = struct {
                     },
                     .unsupported => {},
                 };
+
                 if (tropes.input_text) switch (input) {
                     .key => |key| {
                         if (key.action.pressed() and (key.mod.eq(.{ .shift = true }) or key.mod.eq(.{}))) {
@@ -3330,6 +3391,25 @@ pub const App = struct {
                         else => self.state,
                     };
                     if (!std.meta.eql(old, self.state)) self.renderer.text_input.reset();
+                    try self._send_event(.rerender);
+                },
+                .start_yank => {
+                    switch (self.state) {
+                        .log => |focus| if (focus == .list) {
+                            self.state = .{ .log = .yank };
+                        },
+                        else => {},
+                    }
+                    try self._send_event(.rerender);
+                },
+                .yank_commit => {
+                    try self._yankFocused(.commit);
+                    self.state = .{ .log = .list };
+                    try self._send_event(.rerender);
+                },
+                .yank_change => {
+                    try self._yankFocused(.change);
+                    self.state = .{ .log = .list };
                     try self._send_event(.rerender);
                 },
                 .resize_master => |dir| switch (dir) {

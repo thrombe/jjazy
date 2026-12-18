@@ -360,6 +360,7 @@ pub const TermStyledGraphemeIterator = struct {
                 .foreground_color => |col| self.foreground_color = col,
                 .background_color => |col| self.background_color = col,
                 .invert => std.mem.swap(Color, &self.foreground_color, &self.background_color),
+                .no_invert => {},
 
                 .not_supported => {},
             }
@@ -423,6 +424,7 @@ pub const TermStyledGraphemeIterator = struct {
         rapid_blink,
         no_blink,
         invert,
+        no_invert,
         hide,
         strike,
         no_strike,
@@ -449,6 +451,7 @@ pub const TermStyledGraphemeIterator = struct {
                 .rapid_blink => try writer.print("\x1B[6m", .{}),
                 .no_blink => try writer.print("\x1B[25m", .{}),
                 .invert => try writer.print("\x1B[7m", .{}),
+                .no_invert => try writer.print("\x1B[27m", .{}),
                 .hide => try writer.print("\x1B[8m", .{}),
                 .strike => try writer.print("\x1B[9m", .{}),
                 .no_strike => try writer.print("\x1B[29m", .{}),
@@ -612,6 +615,7 @@ pub const TermStyledGraphemeIterator = struct {
                                 23 => style.consume(.no_italic),
                                 24 => style.consume(.no_underline),
                                 25 => style.consume(.no_blink),
+                                27 => style.consume(.no_invert),
 
                                 39 => style.consume(.default_foreground_color),
                                 49 => style.consume(.default_background_color),
@@ -638,7 +642,7 @@ pub const TermStyledGraphemeIterator = struct {
                                     }
                                 },
 
-                                20...21, 26...28, 50...107 => style.consume(.not_supported),
+                                20...21, 26, 28, 50...107 => style.consume(.not_supported),
                                 else => {},
                             }
 

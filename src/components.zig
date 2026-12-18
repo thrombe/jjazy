@@ -1990,6 +1990,8 @@ pub const FileShowSlate = struct {
             return;
         };
 
+        const Style = term_mod.TermStyledGraphemeIterator.Style;
+
         scratch.clearRetainingCapacity();
         var it = try term_mod.TermStyledGraphemeIterator.init(width_table, line);
         var plain: u32 = 0;
@@ -2004,19 +2006,23 @@ pub const FileShowSlate = struct {
             const end = plain + @as(u32, @intCast(token.grapheme.len));
             if (!highlighting and start <= m.start and end > m.start) {
                 // Current match: inverted background. Other matches: underlined.
-                try scratch.appendSlice(if (current) "\x1B[7m" else "\x1B[4m");
+                const on: Style = if (current) .invert else .underline;
+                try on.write_to(scratch.writer());
                 highlighting = true;
             }
             try scratch.appendSlice(token.grapheme);
             plain = end;
             if (highlighting and plain >= m.end) {
-                // SGR 27 = inverse off, SGR 24 = underline off.
-                // This preserves the colors set by bat/delta.
-                try scratch.appendSlice(if (current) "\x1B[27m" else "\x1B[24m");
+                // Turn off only the highlight, preserving bat/delta colors.
+                const off: Style = if (current) .no_invert else .no_underline;
+                try off.write_to(scratch.writer());
                 highlighting = false;
             }
         }
-        if (highlighting) try scratch.appendSlice(if (current) "\x1B[27m" else "\x1B[24m");
+        if (highlighting) {
+            const off: Style = if (current) .no_invert else .no_underline;
+            try off.write_to(scratch.writer());
+        }
         try surface.draw_bufln(scratch.items);
     }
 

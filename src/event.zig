@@ -387,6 +387,10 @@ pub const action_help = [_]struct {
         .help = "Yank bookmark names",
     },
     .{
+        .action = .yank_selected_bookmark,
+        .help = "Yank selected bookmark",
+    },
+    .{
         .action = .cycle_whitespace,
         .help = "Cycle whitespace mode",
     },
@@ -636,6 +640,7 @@ pub const Action = union(enum) {
     yank_commit,
     yank_change,
     yank_bookmark,
+    yank_selected_bookmark,
     cycle_whitespace,
 };
 
@@ -2496,6 +2501,12 @@ pub const App = struct {
             null,
             .switch_state_to_bookmark_goto,
         );
+        try map.add_one_for_state(
+            .{ .bookmark = .view },
+            .{ .key = .{ .key = 'y' } },
+            null,
+            .yank_selected_bookmark,
+        );
         {
             defer map.reset();
             try map.for_states(&[_]State{
@@ -3520,6 +3531,13 @@ pub const App = struct {
                 },
                 .yank_bookmark => {
                     try self._yankFocused(.bookmark, temp);
+                    self.state = .{ .log = .list };
+                    try self._send_event(.rerender);
+                },
+                .yank_selected_bookmark => {
+                    const row = self.renderer.bookmarks.selected orelse return;
+                    try self.renderer.screen.term.copyToClipboard(row.name);
+                    try self._toast(.success, try std.fmt.allocPrint(self.alloc, "Copied bookmark: {s}", .{row.name}));
                     self.state = .{ .log = .list };
                     try self._send_event(.rerender);
                 },

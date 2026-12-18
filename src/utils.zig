@@ -1304,6 +1304,7 @@ pub const Command = struct {
     alloc: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
     args: std.ArrayList([]const u8),
+    cwd: ?[]const u8 = null,
 
     pub const Result = struct {
         errored: bool,
@@ -1344,6 +1345,7 @@ pub const Command = struct {
 
     pub fn exec_status(self: *@This(), alloc: std.mem.Allocator) !Result {
         var child = std.process.Child.init(self.args.items, self.alloc);
+        child.cwd = self.cwd;
         child.stdin_behavior = .Pipe;
         child.stdout_behavior = .Pipe;
         child.stderr_behavior = .Pipe;
@@ -1425,6 +1427,7 @@ pub const Command = struct {
 
     pub fn exec_capture(self: *@This(), alloc: std.mem.Allocator, temp: std.mem.Allocator) ![]u8 {
         var child = std.process.Child.init(self.args.items, temp);
+        child.cwd = self.cwd;
         child.stdin_behavior = .Pipe;
         child.stdout_behavior = .Pipe;
         child.stderr_behavior = .Pipe;

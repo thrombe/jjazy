@@ -85,6 +85,14 @@ pub const Schema = struct {
             }
         },
     };
+    pub const Workspace = struct {
+        name: []const u8,
+        commit_id: []const u8,
+        change_id: []const u8,
+        description: []const u8 = "",
+        current: bool = false,
+    };
+
     pub const FileTreeDiffEntry = struct {
         pub const Status = enum {
             modified,
@@ -275,6 +283,23 @@ pub const Bookmark = struct {
         \\    )
         \\  ),
         \\  "]}"
+        \\) ++ "
+    ++ template_sep.escaped ++
+        "\n\"",
+        template_sep.sep,
+    );
+};
+
+pub const Workspace = struct {
+    pub const Parsed = Template(
+        Schema.Workspace,
+        \\concat(
+        \\  "{\"name\":", json(self.name()),
+        \\  ",\"commit_id\":", json(self.target().commit_id()),
+        \\  ",\"change_id\":", json(self.target().change_id()),
+        \\  ",\"description\":", json(self.target().description().first_line()),
+        \\  ",\"current\":", if(self.target().current_working_copy(), "true", "false"),
+        \\  "}"
         \\) ++ "
     ++ template_sep.escaped ++
         "\n\"",

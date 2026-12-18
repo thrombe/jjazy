@@ -17,6 +17,7 @@ const Bookmark = jj_mod.Bookmark;
 const FileTreeEntry = jj_mod.FileTreeEntry;
 
 const components_mod = @import("components.zig");
+const config_mod = @import("config.zig");
 
 pub const action_help = [_]struct {
     action: Action,
@@ -394,6 +395,62 @@ pub const action_help = [_]struct {
         .action = .cycle_whitespace,
         .help = "Cycle whitespace mode",
     },
+    .{
+        .action = .switch_state_to_workspace,
+        .help = "Open workspaces",
+    },
+    .{
+        .action = .{ .workspace_scroll = .{ .dir = .up } },
+        .help = "Scroll workspaces up",
+    },
+    .{
+        .action = .{ .workspace_scroll = .{ .dir = .down } },
+        .help = "Scroll workspaces down",
+    },
+    .{
+        .action = .workspace_search_start,
+        .help = "Filter workspaces",
+    },
+    .{
+        .action = .workspace_add_start,
+        .help = "Add workspace",
+    },
+    .{
+        .action = .workspace_rename_start,
+        .help = "Rename workspace",
+    },
+    .{
+        .action = .workspace_forget_start,
+        .help = "Forget workspace",
+    },
+    .{
+        .action = .workspace_config_root_start,
+        .help = "Set workspace root",
+    },
+    .{
+        .action = .workspace_switch,
+        .help = "Switch to workspace",
+    },
+    .{
+        .action = .workspace_goto_commit,
+        .help = "Go to workspace commit",
+    },
+    .{
+        .action = .workspace_copy_path,
+        .help = "Copy workspace path",
+    },
+    .{
+        .action = .workspace_update_stale,
+        .help = "Update stale workspace",
+    },
+    .{
+        .action = .workspace_confirm,
+        .help = "Confirm",
+    },
+    .{
+        .action = .workspace_cancel,
+        .help = "Cancel / close",
+    },
 };
 
 pub const WhitespaceMode = enum {
@@ -483,6 +540,15 @@ pub const State = union(enum(u8)) {
         search,
         view_goto,
         search_goto,
+        confirm_forget,
+    },
+    workspace: enum {
+        view,
+        search,
+        add,
+        rename,
+        confirm_forget,
+        config_root,
     },
     log_range_diff,
     git: enum {
@@ -527,7 +593,7 @@ pub const State = union(enum(u8)) {
                 inline .list => @tagName(t),
                 inline else => |p| @tagName(t) ++ "." ++ @tagName(p),
             },
-            inline .file_tree, .rebase, .duplicate => |_p, t| switch (_p) {
+            inline .file_tree, .rebase, .duplicate, .workspace => |_p, t| switch (_p) {
                 inline else => |p| @tagName(t) ++ "." ++ @tagName(p),
             },
             inline .bookmark => |_p, t| switch (_p) {
@@ -571,6 +637,7 @@ pub const Event = union(enum) {
     err: anyerror,
     toast: components_mod.Toaster.Toast,
     pop_toast: components_mod.Toaster.Id,
+    workspace_switched: bool,
     action: Action,
 };
 
@@ -642,6 +709,19 @@ pub const Action = union(enum) {
     yank_bookmark,
     yank_selected_bookmark,
     cycle_whitespace,
+    switch_state_to_workspace,
+    workspace_scroll: struct { dir: enum { up, down } },
+    workspace_search_start,
+    workspace_add_start,
+    workspace_rename_start,
+    workspace_forget_start,
+    workspace_config_root_start,
+    workspace_switch,
+    workspace_goto_commit,
+    workspace_copy_path,
+    workspace_update_stale,
+    workspace_confirm,
+    workspace_cancel,
 };
 
 pub const JujutsuServer = struct {
@@ -672,6 +752,12 @@ pub const JujutsuServer = struct {
         },
         git_fetch: struct { branch: ?[]const u8, remote: ?[]const u8 },
         git_push: struct { branch: ?[]const u8, remote: ?[]const u8, allow_new: bool },
+        workspace_list,
+        workspace_add: struct { path: []const u8, name: ?[]const u8 = null, revision: ?[]const u8 = null },
+        workspace_forget: []const u8,
+        workspace_rename: []const u8,
+        workspace_update_stale: []const u8,
+        switch_workspace: []const u8,
         command: struct {
             cmd: utils_mod.Command,
             toast_success: bool = false,
@@ -1053,6 +1139,82 @@ pub const JujutsuServer = struct {
                     };
                     try self.events.send(.{ .jj = .{ .req = request.req, .res = .{ .ok = .from(res) } } });
                 },
+                .workspace_list => {
+                    var cmd = utils_mod.Command.init(temp);
+                    defer cmd.deinit();
+                    _ = try cmd.add_args(&[_][]const u8{
+                        "jj",
+                        "--color",
+                        "never",
+                        "workspace",
+                        "list",
+                        "--template",
+                        jj_mod.Workspace.Parsed.template,
+                    });
+                    const res = cmd.exec_capture(self.alloc, temp) catch |e| {
+                        utils_mod.dump_error(e);
+                        continue;
+                    };
+                    try self.events.send(.{ .jj = .{ .req = request.req, .res = .{ .ok = .from(res) } } });
+                },
+                .workspace_add => |v| {
+                    var cmd = utils_mod.Command.init(temp);
+                    defer cmd.deinit();
+                    _ = try cmd.add_args(&[_][]const u8{ "jj", "workspace", "add", v.path });
+                    if (v.name) |name| {
+                        _ = try cmd.add_args(&[_][]const u8{ "--name", name });
+                    }
+                    if (v.revision) |revision| {
+                        _ = try cmd.add_args(&[_][]const u8{ "-r", revision });
+                    }
+                    const res = cmd.exec_capture(self.alloc, temp) catch |e| {
+                        utils_mod.dump_error(e);
+                        continue;
+                    };
+                    try self.events.send(.{ .jj = .{ .req = request.req, .res = .{ .ok = .from(res) } } });
+                },
+                .workspace_forget => |name| {
+                    var cmd = utils_mod.Command.init(temp);
+                    defer cmd.deinit();
+                    _ = try cmd.add_args(&[_][]const u8{ "jj", "workspace", "forget", name });
+                    const res = cmd.exec_capture(self.alloc, temp) catch |e| {
+                        utils_mod.dump_error(e);
+                        continue;
+                    };
+                    try self.events.send(.{ .jj = .{ .req = request.req, .res = .{ .ok = .from(res) } } });
+                },
+                .workspace_rename => |name| {
+                    var cmd = utils_mod.Command.init(temp);
+                    defer cmd.deinit();
+                    _ = try cmd.add_args(&[_][]const u8{ "jj", "workspace", "rename", name });
+                    const res = cmd.exec_capture(self.alloc, temp) catch |e| {
+                        utils_mod.dump_error(e);
+                        continue;
+                    };
+                    try self.events.send(.{ .jj = .{ .req = request.req, .res = .{ .ok = .from(res) } } });
+                },
+                .workspace_update_stale => |root| {
+                    var cmd = utils_mod.Command.init(temp);
+                    defer cmd.deinit();
+                    cmd.cwd = root;
+                    _ = try cmd.add_args(&[_][]const u8{ "jj", "workspace", "update-stale" });
+                    const res = cmd.exec_capture(self.alloc, temp) catch |e| {
+                        utils_mod.dump_error(e);
+                        continue;
+                    };
+                    try self.events.send(.{ .jj = .{ .req = request.req, .res = .{ .ok = .from(res) } } });
+                },
+                .switch_workspace => |root| {
+                    std.process.changeCurDir(root) catch |e| {
+                        try self.events.send(.{ .toast = .{
+                            .mode = .{ .err = e },
+                            .msg = try self.alloc.dupe(u8, "Could not switch workspace"),
+                        } });
+                        try self.events.send(.{ .workspace_switched = false });
+                        continue;
+                    };
+                    try self.events.send(.{ .workspace_switched = true });
+                },
                 .command => |*payload| {
                     const res = payload.cmd.exec_status(self.alloc) catch |e| {
                         utils_mod.dump_error(e);
@@ -1281,6 +1443,14 @@ pub const App = struct {
     file_tree_from: ?Change = null,
     file_tree_diff_context: u32 = 30,
 
+    paths: config_mod.Paths = .{},
+    config: config_mod.Config = .{},
+    workspace_root_path: []const u8 = &.{},
+    repo_root_path: []const u8 = &.{},
+    pending_workspace_root: ?[]const u8 = null,
+    pending_workspace_string: ?[]const u8 = null,
+    workspace_base_change: Change = .{},
+
     const CommandResult = struct {
         errored: bool,
         err: []const u8,
@@ -1326,8 +1496,24 @@ pub const App = struct {
             try std.process.changeCurDir(trimmed);
         }
 
+        var paths = try config_mod.Paths.init(alloc);
+        errdefer paths.deinit(alloc);
+
+        var config = config_mod.Config.load(alloc, paths.config_path) catch |e| blk: {
+            utils_mod.dump_error(e);
+            break :blk config_mod.Config{};
+        };
+        errdefer config.deinit(alloc);
+
+        const workspace_root_path = try std.process.getCwdAlloc(alloc);
+        errdefer alloc.free(workspace_root_path);
+
+        const repo_root_path = try config_mod.resolveRepoRoot(alloc, workspace_root_path);
+        errdefer alloc.free(repo_root_path);
+
         try jj.requests.send(.{ .req = .{ .log = .{ .n = renderer.log.limit } }, .id = null });
         try jj.requests.send(.{ .req = .bookmark, .id = null });
+        try jj.requests.send(.{ .req = .workspace_list, .id = null });
 
         self.* = .{
             .alloc = alloc,
@@ -1344,7 +1530,19 @@ pub const App = struct {
             .jj = jj,
             .input_action_map = input_action_map,
             .input_thread = undefined,
+            .paths = paths,
+            .config = config,
+            .workspace_root_path = workspace_root_path,
+            .repo_root_path = repo_root_path,
         };
+
+        if (self.config.default_whitespace) |ws| {
+            if (std.meta.stringToEnum(WhitespaceMode, ws)) |mode| {
+                self.whitespace_mode = mode;
+            } else {
+                std.log.warn("unknown default_whitespace: {s}", .{ws});
+            }
+        }
 
         const input_thread = try std.Thread.spawn(.{}, @This()._input_loop, .{self});
         errdefer {
@@ -1361,6 +1559,12 @@ pub const App = struct {
         const alloc = self.alloc;
         defer alloc.destroy(self);
         defer self.arena.deinit();
+        defer self.paths.deinit(alloc);
+        defer self.config.deinit(alloc);
+        defer alloc.free(self.workspace_root_path);
+        defer alloc.free(self.repo_root_path);
+        defer if (self.pending_workspace_root) |root| alloc.free(root);
+        defer if (self.pending_workspace_string) |str| alloc.free(str);
         defer self.envmap.deinit();
         defer self.input_action_map.deinit();
         defer self.renderer.deinit();
@@ -1579,6 +1783,8 @@ pub const App = struct {
                 .{ .bookmark = .view_goto },
                 .{ .bookmark = .search },
                 .{ .bookmark = .search_goto },
+                .{ .workspace = .view },
+                .{ .workspace = .confirm_forget },
                 .{ .git = .none },
                 .{ .git = .fetch },
                 .{ .git = .push },
@@ -2115,8 +2321,11 @@ pub const App = struct {
                 .{ .file_tree = .diff_content },
                 .{ .file_tree = .range_diff_content },
             });
-            try map.add_one(
-                .{ .key = .{ .key = 'w' } },
+            try map.add_many(
+                &[_]Key{
+                    .{ .key = .{ .key = 'W', .mod = .{ .shift = true } } },
+                    .{ .key = .{ .key = 'W' } },
+                },
                 null,
                 .cycle_whitespace,
             );
@@ -2635,7 +2844,82 @@ pub const App = struct {
             .go_back_a_mode,
         );
 
+        {
+            defer map.reset();
+            try map.for_states(&[_]State{
+                .{ .log = .list },
+                .{ .log = .diff },
+                .{ .oplog = .list },
+                .{ .oplog = .diff },
+                .{ .evolog = .list },
+                .{ .evolog = .diff },
+            });
+            try map.add_one(
+                .{ .key = .{ .key = 'w' } },
+                null,
+                .switch_state_to_workspace,
+            );
+        }
+        {
+            defer map.reset();
+            try map.for_state(.{ .bookmark = .confirm_forget });
+            try map.add_one(.{ .functional = .{ .key = .enter } }, null, .{ .apply_jj_bookmark_forget = .{ .include_remotes = false } });
+            try map.add_one(.{ .functional = .{ .key = .escape } }, null, .switch_state_to_bookmarks_view);
+        }
+        {
+            defer map.reset();
+            try map.for_state(.{ .workspace = .view });
+            try map.add_many(
+                &[_]Key{
+                    .{ .key = .{ .key = 'j', .action = .press } },
+                    .{ .key = .{ .key = 'j', .action = .repeat } },
+                },
+                null,
+                .{ .workspace_scroll = .{ .dir = .down } },
+            );
+            try map.add_many(
+                &[_]Key{
+                    .{ .key = .{ .key = 'k', .action = .press } },
+                    .{ .key = .{ .key = 'k', .action = .repeat } },
+                },
+                null,
+                .{ .workspace_scroll = .{ .dir = .up } },
+            );
+            try map.add_one(.{ .key = .{ .key = '/' } }, null, .workspace_search_start);
+            try map.add_one(.{ .key = .{ .key = 'a' } }, null, .workspace_add_start);
+            try map.add_one(.{ .key = .{ .key = 'r' } }, null, .workspace_rename_start);
+            try map.add_one(.{ .key = .{ .key = 'f' } }, null, .workspace_forget_start);
+            try map.add_one(.{ .key = .{ .key = 'e' } }, null, .workspace_switch);
+            try map.add_one(.{ .key = .{ .key = 'g' } }, null, .workspace_goto_commit);
+            try map.add_one(.{ .key = .{ .key = 'y' } }, null, .workspace_copy_path);
+            try map.add_one(.{ .key = .{ .key = 'u' } }, null, .workspace_update_stale);
+            try map.add_one(.{ .key = .{ .key = 'c' } }, null, .workspace_config_root_start);
+            try map.add_one(.{ .functional = .{ .key = .escape } }, null, .workspace_cancel);
+        }
+        {
+            defer map.reset();
+            try map.for_states(&[_]State{
+                .{ .workspace = .search },
+                .{ .workspace = .add },
+                .{ .workspace = .rename },
+                .{ .workspace = .config_root },
+                .{ .workspace = .confirm_forget },
+            });
+            try map.add_one(.{ .functional = .{ .key = .escape } }, null, .workspace_cancel);
+            try map.add_one(.{ .functional = .{ .key = .enter } }, null, .workspace_confirm);
+        }
+
         return map.build();
+    }
+
+    pub fn workspacePathFor(self: *@This(), alloc: std.mem.Allocator, name: []const u8, current: bool) ![]const u8 {
+        if (current) return alloc.dupe(u8, self.workspace_root_path);
+        if (std.mem.eql(u8, name, "default")) return alloc.dupe(u8, self.repo_root_path);
+
+        const configured = self.config.workspace_root orelse return error.WorkspaceRootNotConfigured;
+        const expanded = try config_mod.expandHome(alloc, self.paths.home, configured);
+        const repo_name = std.fs.path.basename(self.repo_root_path);
+        return std.fs.path.join(alloc, &.{ expanded, repo_name, name });
     }
 
     pub fn get_change_range(self: *@This()) components_mod.FileTreeSlate.RangeContext {
@@ -2818,7 +3102,7 @@ pub const App = struct {
                     .input_text = true,
                     .show_help = true,
                 },
-                .view, .view_goto => .{
+                .view, .view_goto, .confirm_forget => .{
                     .bookmarks_enabled = true,
                     .show_help = true,
                 },
@@ -2863,6 +3147,10 @@ pub const App = struct {
                 .diff_search => .{ .input_text = true },
                 else => .{},
             },
+            .workspace => |w| switch (w) {
+                .search, .add, .rename, .config_root => .{ .input_text = true, .show_help = true },
+                .view, .confirm_forget => .{ .show_help = true },
+            },
             .file_tree => |state| switch (state) {
                 .list, .diff, .range_diff, .list_content, .diff_content, .range_diff_content => .{},
                 .list_search, .diff_search, .range_diff_search => .{
@@ -2897,6 +3185,34 @@ pub const App = struct {
             },
             .sigwinch => {
                 try self.renderer.screen.update_size();
+                try self._send_event(.rerender);
+            },
+            .workspace_switched => |ok| {
+                if (!ok) {
+                    if (self.pending_workspace_root) |root| {
+                        self.alloc.free(root);
+                        self.pending_workspace_root = null;
+                    }
+                    try self._send_event(.rerender);
+                    return;
+                }
+                if (self.pending_workspace_root) |root| {
+                    self.alloc.free(self.workspace_root_path);
+                    self.workspace_root_path = root;
+                    self.pending_workspace_root = null;
+                }
+                self.state = .{ .log = .list };
+                self.file_tree_from = null;
+                self.renderer.text_input.reset();
+                self.renderer.log.y = 0;
+                self.renderer.log.skip_y = 0;
+                self.renderer.log.focused_change = .{};
+                self.renderer.log.selected_changes.clearRetainingCapacity();
+
+                try self.jj_request(.{ .log = .{ .n = self.renderer.log.limit } });
+                try self.jj_request(.bookmark);
+                try self.jj_request(.workspace_list);
+                try self._toast(.success, try self.alloc.dupe(u8, "Workspace switched"));
                 try self._send_event(.rerender);
             },
             .scroll_update => {
@@ -3529,6 +3845,158 @@ pub const App = struct {
                     self.state = .{ .log = .list };
                     try self._send_event(.rerender);
                 },
+                .switch_state_to_workspace => {
+                    self.workspace_base_change = self.renderer.log.focused_change;
+                    self.state = .{ .workspace = .view };
+                    self.renderer.text_input.reset();
+                    try self.jj_request(.workspace_list);
+                    try self._send_event(.rerender);
+                },
+                .workspace_scroll => |v| {
+                    switch (v.dir) {
+                        .up => self.renderer.workspaces.y -= 1,
+                        .down => self.renderer.workspaces.y += 1,
+                    }
+                    self.renderer.workspaces.y = @max(0, self.renderer.workspaces.y);
+                    try self._send_event(.rerender);
+                },
+                .workspace_search_start => {
+                    self.state = .{ .workspace = .search };
+                    try self._send_event(.rerender);
+                },
+                .workspace_add_start => {
+                    self.renderer.text_input.reset();
+                    self.state = .{ .workspace = if (self.config.workspace_root == null) .config_root else .add };
+                    try self._send_event(.rerender);
+                },
+                .workspace_rename_start => {
+                    self.renderer.text_input.reset();
+                    for (self.renderer.workspaces.rows.items) |row| {
+                        if (!row.current) continue;
+                        for (row.name) |c| try self.renderer.text_input.write(c);
+                        break;
+                    }
+                    self.state = .{ .workspace = .rename };
+                    try self._send_event(.rerender);
+                },
+                .workspace_forget_start => {
+                    const row = self.renderer.workspaces.selected orelse return;
+                    if (row.current) {
+                        try self._toast(.warn, try self.alloc.dupe(u8, "Cannot forget the current workspace"));
+                        return;
+                    }
+                    self.state = .{ .workspace = .confirm_forget };
+                    try self._send_event(.rerender);
+                },
+                .workspace_config_root_start => {
+                    self.renderer.text_input.reset();
+                    if (self.config.workspace_root) |root| {
+                        for (root) |c| try self.renderer.text_input.write(c);
+                    }
+                    self.state = .{ .workspace = .config_root };
+                    try self._send_event(.rerender);
+                },
+                .workspace_switch => {
+                    if (self.pending_workspace_root != null) return;
+                    const row = self.renderer.workspaces.selected orelse return;
+                    if (row.current) return;
+                    const path = row.path orelse {
+                        try self._toast(.{ .err = error.WorkspacePathUnknown }, try self.alloc.dupe(u8, "Workspace path is unknown"));
+                        return;
+                    };
+                    if (self.pending_workspace_root) |old| self.alloc.free(old);
+                    self.pending_workspace_root = try self.alloc.dupe(u8, path);
+                    try self.jj_request(.{ .switch_workspace = self.pending_workspace_root.? });
+                },
+                .workspace_goto_commit => {
+                    const row = self.renderer.workspaces.selected orelse return;
+                    try self.renderer.log.focus_commit(row.commit_id);
+                    self.state = .{ .log = .list };
+                    self.renderer.text_input.reset();
+                    try self._send_event(.rerender);
+                },
+                .workspace_copy_path => {
+                    const row = self.renderer.workspaces.selected orelse return;
+                    const path = row.path orelse return;
+                    try self.renderer.screen.term.copyToClipboard(path);
+                    try self._toast(.success, try self.alloc.dupe(u8, "Copied workspace path"));
+                },
+                .workspace_update_stale => {
+                    const row = self.renderer.workspaces.selected orelse return;
+                    const path = row.path orelse return;
+                    try self.jj_request(.{ .workspace_update_stale = path });
+                },
+                .workspace_confirm => {
+                    const mode = switch (self.state) {
+                        .workspace => |w| w,
+                        else => return,
+                    };
+                    switch (mode) {
+                        .search => self.state = .{ .workspace = .view },
+                        .add => {
+                            const name = self.renderer.text_input.text.items;
+                            if (name.len == 0 or std.mem.indexOfAny(u8, name, "/\\") != null or std.mem.eql(u8, name, "..")) {
+                                try self._toast(.warn, try self.alloc.dupe(u8, "Invalid workspace name"));
+                                return;
+                            }
+                            const path = self.workspacePathFor(self.alloc, name, false) catch |e| {
+                                try self._toast(.{ .err = e }, try self.alloc.dupe(u8, "Could not resolve workspace path"));
+                                return;
+                            };
+                            if (self.pending_workspace_string) |old| self.alloc.free(old);
+                            self.pending_workspace_string = path;
+                            if (std.fs.path.dirname(path)) |dir| {
+                                std.fs.cwd().makePath(dir) catch {};
+                            }
+                            try self.jj_request(.{ .workspace_add = .{
+                                .path = path,
+                                .revision = self.workspace_base_change.hash[0..],
+                            } });
+                            self.state = .{ .workspace = .view };
+                            self.renderer.text_input.reset();
+                        },
+                        .rename => {
+                            const name = self.renderer.text_input.text.items;
+                            if (name.len == 0) return;
+                            if (self.pending_workspace_string) |old| self.alloc.free(old);
+                            self.pending_workspace_string = try self.alloc.dupe(u8, name);
+                            try self.jj_request(.{ .workspace_rename = self.pending_workspace_string.? });
+                            self.state = .{ .workspace = .view };
+                            self.renderer.text_input.reset();
+                        },
+                        .config_root => {
+                            const root = self.renderer.text_input.text.items;
+                            if (root.len == 0) return;
+                            try self.config.setWorkspaceRoot(self.alloc, root);
+                            self.config.save(self.paths.config_path) catch |e| {
+                                try self._toast(.{ .err = e }, try self.alloc.dupe(u8, "Could not save config"));
+                                return;
+                            };
+                            try self.jj_request(.workspace_list);
+                            self.state = .{ .workspace = .view };
+                            self.renderer.text_input.reset();
+                        },
+                        .confirm_forget => {
+                            const row = self.renderer.workspaces.selected orelse return;
+                            try self.jj_request(.{ .workspace_forget = row.name });
+                            self.state = .{ .workspace = .view };
+                        },
+                        .view => {},
+                    }
+                    try self._send_event(.rerender);
+                },
+                .workspace_cancel => {
+                    const mode = switch (self.state) {
+                        .workspace => |w| w,
+                        else => return,
+                    };
+                    switch (mode) {
+                        .view => self.state = .{ .log = .list },
+                        else => self.state = .{ .workspace = .view },
+                    }
+                    self.renderer.text_input.reset();
+                    try self._send_event(.rerender);
+                },
                 .yank_bookmark => {
                     try self._yankFocused(.bookmark, temp);
                     self.state = .{ .log = .list };
@@ -3994,13 +4462,21 @@ pub const App = struct {
                     try self.jj_request(.{ .command = .{ .cmd = cmd, .refresh_log = true, .refresh_bookmark = true } });
                 },
                 .apply_jj_bookmark_forget => |v| {
-                    defer self.state = .{ .log = .list };
+                    const confirming = self.state == .bookmark and self.state.bookmark == .confirm_forget;
+                    if (!confirming) {
+                        self.renderer.bookmarks.forget_include_remotes = v.include_remotes;
+                        self.state = .{ .bookmark = .confirm_forget };
+                        try self._send_event(.rerender);
+                        return;
+                    }
+
+                    defer self.state = .{ .bookmark = .view };
                     const row = self.renderer.bookmarks.selected orelse return;
 
                     var cmd = utils_mod.Command.init(self.alloc);
                     errdefer cmd.deinit();
                     _ = try cmd.add_args(&[_][]const u8{ "jj", "bookmark", "forget", row.name });
-                    if (v.include_remotes) {
+                    if (self.renderer.bookmarks.forget_include_remotes) {
                         _ = try cmd.arg("--include-remotes");
                     }
 
@@ -4404,6 +4880,33 @@ pub const App = struct {
                     }
                     try self._send_event(.rerender);
                 },
+                .workspace_list => {
+                    switch (res.res) {
+                        .ok => |buf| {
+                            try self.renderer.workspaces.update(buf, self);
+                            try self._send_event(.rerender);
+                        },
+                        .err => |buf| try self._toast(.{ .err = error.WorkspaceListFailed }, buf.buf),
+                        else => unreachable,
+                    }
+                },
+                .workspace_add, .workspace_forget, .workspace_rename, .workspace_update_stale => {
+                    if (self.pending_workspace_string) |str| {
+                        self.alloc.free(str);
+                        self.pending_workspace_string = null;
+                    }
+                    switch (res.res) {
+                        .ok => |buf| {
+                            self.alloc.free(buf.buf);
+                            try self._toast(.success, try self.alloc.dupe(u8, "Workspace updated"));
+                            try self.jj_request(.workspace_list);
+                        },
+                        .err => |buf| try self._toast(.{ .err = error.WorkspaceCommandFailed }, buf.buf),
+                        else => unreachable,
+                    }
+                    try self._send_event(.rerender);
+                },
+                .switch_workspace => {},
                 .command => {
                     var cmd = res.req.command;
                     defer cmd.cmd.deinit();
@@ -4494,6 +4997,11 @@ pub const App = struct {
                         while (it.next()) |e| {
                             hasher.update(&e.key_ptr.id);
                         }
+                    },
+                    .workspace => {
+                        hasher.update(&std.mem.toBytes(self.renderer.workspaces.y));
+                        hasher.update(&std.mem.toBytes(self.renderer.workspaces.skip_y));
+                        hasher.update(self.renderer.text_input.text.items);
                     },
                     .oplog => {
                         hasher.update(&std.mem.toBytes(self.renderer.oplog.y));

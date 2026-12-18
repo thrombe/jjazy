@@ -6,6 +6,7 @@ const cast = utils_mod.cast;
 
 const search_mod = @import("search.zig");
 const unicode_mod = @import("unicode.zig");
+const config_mod = @import("config.zig");
 
 const lay_mod = @import("lay.zig");
 const Vec2 = lay_mod.Vec2;
@@ -870,6 +871,7 @@ const BookmarkSlate = struct {
     selected: ?BookmarkRow = null,
 
     input_hash: u64 = 0,
+    forget_include_remotes: bool = false,
     bookmark_searcher: search_mod.SublimeSearcher,
     bookmark_search_collector: search_mod.SearchCollector,
     searched_rows: []const search_mod.SearchCollector.Match = &.{},
@@ -1145,6 +1147,250 @@ const BookmarkSlate = struct {
         if (self.y >= i and !ended and i > 0) {
             self.skip_y += 1;
             try app._send_event(.rerender);
+        }
+    }
+};
+
+pub const WorkspaceRow = struct {
+    name: []const u8,
+    commit_id: []const u8,
+    change_id: []const u8,
+    description: []const u8,
+    current: bool,
+    path: ?[]const u8,
+    search_label: []const u8,
+};
+
+const WorkspaceSlate = struct {
+    alloc: std.mem.Allocator,
+    buf: []const u8 = &.{},
+    it: jj_mod.Workspace.Parsed.Iterator,
+    y: i32 = 0,
+    skip_y: i32 = 0,
+
+    arena: std.heap.ArenaAllocator,
+    rows: std.ArrayList(WorkspaceRow),
+    search_labels: std.ArrayList([]const u8),
+    selected: ?WorkspaceRow = null,
+
+    input_hash: u64 = 0,
+    searcher: search_mod.SublimeSearcher,
+    search_collector: search_mod.SearchCollector,
+    searched_rows: []const search_mod.SearchCollector.Match = &.{},
+
+    fn init(alloc: std.mem.Allocator) @This() {
+        return .{
+            .alloc = alloc,
+            .arena = .init(alloc),
+            .it = .init(alloc, &.{}),
+            .rows = .init(alloc),
+            .search_labels = .init(alloc),
+            .searcher = .init(alloc, .{}),
+            .search_collector = .init(alloc),
+        };
+    }
+
+    fn deinit(self: *@This()) void {
+        self.alloc.free(self.buf);
+        self.it.deinit();
+        self.rows.deinit();
+        self.search_labels.deinit();
+        self.arena.deinit();
+        self.searcher.deinit();
+        self.search_collector.deinit();
+    }
+
+    fn reset(self: *@This()) void {
+        self.y = 0;
+        self.skip_y = 0;
+        self.selected = null;
+        self.input_hash = 0;
+    }
+
+    pub fn update(self: *@This(), buf: jj_mod.Formatted, app: *App) !void {
+        self.alloc.free(self.buf);
+        self.buf = buf.buf;
+        self.reset();
+        try self._update_cache(app);
+    }
+
+    fn _update_cache(self: *@This(), app: *App) !void {
+        _ = self.arena.reset(.retain_capacity);
+        const arena = self.arena.allocator();
+        self.rows.clearRetainingCapacity();
+        self.search_labels.clearRetainingCapacity();
+
+        self.it.reset(self.buf);
+        while (try self.it.next()) |workspace| {
+            const w = workspace.parsed;
+            const path = app.workspacePathFor(arena, w.name, w.current) catch null;
+
+            var label = std.ArrayList(u8).init(arena);
+            try label.appendSlice(w.name);
+            try label.append(' ');
+            try label.appendSlice(w.commit_id[0..@min(w.commit_id.len, 8)]);
+            try label.append(' ');
+            try label.appendSlice(w.change_id[0..@min(w.change_id.len, 8)]);
+            if (w.description.len > 0) {
+                try label.append(' ');
+                try label.appendSlice(w.description);
+            }
+            if (path) |p| {
+                try label.append(' ');
+                try label.appendSlice(p);
+            }
+
+            const row = WorkspaceRow{
+                .name = try arena.dupe(u8, w.name),
+                .commit_id = try arena.dupe(u8, w.commit_id),
+                .change_id = try arena.dupe(u8, w.change_id),
+                .description = try arena.dupe(u8, w.description),
+                .current = w.current,
+                .path = path,
+                .search_label = label.items,
+            };
+            try self.rows.append(row);
+            try self.search_labels.append(row.search_label);
+        }
+    }
+
+    fn maybe_update_search(self: *@This(), renderer: *Renderer) !void {
+        if (renderer.text_input.hash == self.input_hash) return;
+        self.input_hash = renderer.text_input.hash;
+        self.searched_rows = try self.search_collector.reorder_strings(
+            self.search_labels.items,
+            renderer.text_input.text.items,
+            &self.searcher,
+            .insensitive,
+        );
+    }
+
+    fn filteredRow(self: *const @This(), index: usize, querying: bool) WorkspaceRow {
+        return if (querying)
+            self.rows.items[self.searched_rows[index].index]
+        else
+            self.rows.items[index];
+    }
+
+    fn render(self: *@This(), surface: *Surface, renderer: *Renderer, app: *App, temp: std.mem.Allocator) !void {
+        const mode = app.state.workspace;
+        const querying = switch (mode) {
+            .view, .search, .confirm_forget => renderer.text_input.text.items.len > 0,
+            else => false,
+        };
+        if (querying) try self.maybe_update_search(renderer);
+
+        const needs_box = switch (mode) {
+            .view => renderer.text_input.text.items.len > 0,
+            .search, .add, .rename, .config_root, .confirm_forget => true,
+        };
+        var input_box: ?Surface = null;
+        if (needs_box) {
+            // Same layout as the bookmarks popup: a separate input box above the list.
+            var box = try surface.split_y(3, .none, .bottom);
+            try box.clear();
+            try box.draw_border(symbols.thin.rounded);
+            input_box = box;
+        }
+
+        try surface.clear();
+        try surface.apply_style(.bold);
+        try surface.draw_border(symbols.thin.rounded);
+        try surface.draw_border_heading(" Workspaces ");
+        try surface.apply_style(.reset);
+
+        if (app.config.workspace_root == null) {
+            try surface.apply_style(.{ .foreground_color = .from_theme(.warnings) });
+            try surface.draw_bufln(" workspace_root is not configured. Press 'c' to set it.");
+            try surface.apply_style(.reset);
+        }
+
+        var gutter = try surface.split_x(2, .gap, .right);
+
+        self.y = @max(0, self.y);
+        if (self.skip_y > self.y) self.skip_y = self.y;
+
+        const total: usize = if (querying) self.searched_rows.len else self.rows.items.len;
+        var i: i32 = 0;
+        var j: usize = 0;
+        while (j < total) : (j += 1) {
+            const row = self.filteredRow(j, querying);
+            defer i += 1;
+            if (self.skip_y > i) continue;
+
+            const marker = if (row.current) "* " else "  ";
+            try surface.draw_buf(marker);
+            try surface.apply_style(.{ .foreground_color = .from_theme(.info) });
+            try surface.draw_buf(row.name);
+            try surface.apply_style(.reset);
+
+            try surface.draw_buf(" ");
+            try surface.apply_style(.{ .foreground_color = .from_theme(.default_foreground) });
+            try surface.draw_buf(row.commit_id[0..@min(row.commit_id.len, 8)]);
+            try surface.apply_style(.reset);
+
+            try surface.draw_buf(" ");
+            try surface.apply_style(.{ .foreground_color = .from_theme(.alt_info) });
+            try surface.draw_buf(row.change_id[0..@min(row.change_id.len, 8)]);
+            try surface.apply_style(.reset);
+
+            if (row.description.len > 0) {
+                try surface.draw_buf(" ");
+                try surface.draw_buf(row.description);
+            }
+
+            if (row.path) |path| {
+                const shown = try config_mod.displayPath(temp, app.paths.home, path);
+                try surface.draw_buf(" ");
+                try surface.apply_style(.{ .foreground_color = .from_theme(.dim_text) });
+                try surface.draw_buf(shown);
+                try surface.apply_style(.reset);
+            }
+
+            try surface.new_line();
+
+            if (i == self.y) {
+                self.selected = row;
+                try gutter.draw_bufln("->");
+            } else {
+                try gutter.new_line();
+            }
+
+            if (surface.is_full()) break;
+        }
+
+        if (total == 0) {
+            try surface.draw_bufln(" no workspaces ");
+        } else if (i > 0 and self.y >= i) {
+            self.y = i - 1;
+        }
+
+        if (input_box) |box_val| {
+            var box = box_val;
+            switch (mode) {
+                .view, .search => {
+                    try box.draw_border_heading(" Filter ");
+                    try renderer.text_input.draw(&box, mode == .search);
+                },
+                .add => {
+                    try box.draw_border_heading(" Workspace name ");
+                    try renderer.text_input.draw(&box, true);
+                },
+                .rename => {
+                    try box.draw_border_heading(" Rename workspace ");
+                    try renderer.text_input.draw(&box, true);
+                },
+                .config_root => {
+                    try box.draw_border_heading(" Workspace root ");
+                    try renderer.text_input.draw(&box, true);
+                },
+                .confirm_forget => {
+                    try box.draw_border_heading(" Confirm ");
+                    if (self.selected) |row| {
+                        try box.draw_buf(try std.fmt.allocPrint(temp, "Forget '{s}'? Enter = yes, Escape = no", .{row.name}));
+                    }
+                },
+            }
         }
     }
 };
@@ -2221,6 +2467,7 @@ pub const Renderer = struct {
     file_tree: FileTreeSlate,
     file_show: FileShowSlate,
     bookmarks: BookmarkSlate,
+    workspaces: WorkspaceSlate,
 
     help: HelpSlate,
     toaster: Toaster,
@@ -2310,6 +2557,7 @@ pub const Renderer = struct {
                 .searcher = .init(alloc, .{}),
             },
             .bookmarks = .init(alloc),
+            .workspaces = .init(alloc),
             .toaster = .{
                 .alloc = alloc,
                 .toasts = .init(alloc),
@@ -2333,6 +2581,7 @@ pub const Renderer = struct {
         defer self.file_tree.deinit();
         defer self.file_show.deinit();
         defer self.bookmarks.deinit();
+        defer self.workspaces.deinit();
         defer self.help.deinit();
         defer self.toaster.deinit();
         defer self.text_input.deinit();
@@ -2554,7 +2803,7 @@ pub const Renderer = struct {
                 var surface = try Surface.init(&self.screen, 1, .{ .origin = region.origin, .size = region.size });
                 defer self._register_mouse_region(.bookmarks, &surface);
 
-                if (tropes.bookmark_search_enabled or (self.text_input.text.items.len > 0 and !std.meta.eql(state, .{ .bookmark = .create }))) {
+                if (tropes.bookmark_search_enabled or (self.text_input.text.items.len > 0 and !std.meta.eql(state, .{ .bookmark = .create }) and !std.meta.eql(state, .{ .bookmark = .confirm_forget }))) {
                     var input_box = try surface.split_y(3, .none, .bottom);
 
                     try input_box.clear();
@@ -2576,6 +2825,22 @@ pub const Renderer = struct {
                 } else if (std.meta.eql(state, .{ .git = .fetch }) or std.meta.eql(state, .{ .git = .fetch_search }) or std.meta.eql(state, .{ .git = .fetch_new })) {
                     try self.bookmarks.render(&surface, self, app, .{}, .{ .remotes = false }, .{ .targets = false });
                 } else unreachable;
+
+                if (std.meta.eql(state, .{ .bookmark = .confirm_forget })) {
+                    var input_box = try surface.split_y(3, .none, .bottom);
+                    try input_box.clear();
+                    try input_box.draw_border(symbols.thin.rounded);
+                    try input_box.draw_border_heading(" Confirm ");
+                    try input_box.draw_buf("Forget bookmark? Enter = yes, Escape = no");
+                }
+            }
+
+            if (state == .workspace) {
+                const popup_size = Vec2{ .x = 100, .y = 30 };
+                const origin = max_popup_region.origin.add(max_popup_region.size.mul(0.5)).sub(popup_size.mul(0.5));
+                const region = max_popup_region.clamp(.{ .origin = origin, .size = popup_size });
+                var surface = try Surface.init(&self.screen, 1, .{ .origin = region.origin, .size = region.size });
+                try self.workspaces.render(&surface, self, app, temp);
             }
 
             if (state == .command or (state == .bookmark and state.bookmark == .create) or (state == .git and state.git == .fetch_new)) {

@@ -56,6 +56,7 @@ pub const Config = struct {
 
         const contents = try file.readToEndAlloc(alloc, 1024 * 1024);
         defer alloc.free(contents);
+        if (std.mem.trim(u8, contents, &std.ascii.whitespace).len == 0) return .{};
         const raw = try alloc.dupe(u8, contents);
         errdefer alloc.free(raw);
 

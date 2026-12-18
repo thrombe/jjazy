@@ -444,6 +444,10 @@ pub const action_help = [_]struct {
         .help = "Update stale workspace",
     },
     .{
+        .action = .open_config_editor,
+        .help = "Edit config file",
+    },
+    .{
         .action = .workspace_confirm,
         .help = "Confirm",
     },
@@ -722,6 +726,7 @@ pub const Action = union(enum) {
     workspace_update_stale,
     workspace_confirm,
     workspace_cancel,
+    open_config_editor,
 };
 
 pub const JujutsuServer = struct {
@@ -2863,6 +2868,12 @@ pub const App = struct {
                 .switch_state_to_workspace,
             );
         }
+        try map.add_one_for_state(
+            .{ .log = .list },
+            .{ .key = .{ .key = 'c' } },
+            null,
+            .open_config_editor,
+        );
         {
             defer map.reset();
             try map.for_state(.{ .bookmark = .confirm_forget });
@@ -2896,7 +2907,7 @@ pub const App = struct {
             try map.add_one(.{ .key = .{ .key = 'g' } }, null, .workspace_goto_commit);
             try map.add_one(.{ .key = .{ .key = 'y' } }, null, .workspace_copy_path);
             try map.add_one(.{ .key = .{ .key = 'u' } }, null, .workspace_update_stale);
-            try map.add_one(.{ .key = .{ .key = 'c' } }, null, .workspace_config_root_start);
+            try map.add_one(.{ .key = .{ .key = 'C', .mod = .{ .shift = true } } }, null, .workspace_config_root_start);
             try map.add_one(.{ .functional = .{ .key = .escape } }, null, .workspace_cancel);
         }
         {
@@ -4037,6 +4048,52 @@ pub const App = struct {
                     }
                     self.workspace_add_after_config = false;
                     self.renderer.text_input.reset();
+                    try self._send_event(.rerender);
+                },
+                .open_config_editor => {
+                    const path = self.paths.config_path orelse {
+                        try self._toast(.{ .err = error.XdgConfigHomeNotSet }, try self.alloc.dupe(u8, "XDG_CONFIG_HOME is not set"));
+                        return;
+                    };
+
+                    if (std.fs.path.dirname(path)) |dir| {
+                        std.fs.cwd().makePath(dir) catch |e| {
+                            try self._toast(.{ .err = e }, try self.alloc.dupe(u8, "Could not create config directory"));
+                            return;
+                        };
+                    }
+
+                    if (std.fs.openFileAbsolute(path, .{})) |file| {
+                        file.close();
+                    } else |e| switch (e) {
+                        error.FileNotFound => self.config.save(self.alloc, self.paths.config_path) catch |err| {
+                            try self._toast(.{ .err = err }, try self.alloc.dupe(u8, "Could not create config file"));
+                            return;
+                        },
+                        else => {
+                            try self._toast(.{ .err = e }, try self.alloc.dupe(u8, "Could not open config file"));
+                            return;
+                        },
+                    }
+
+                    const editor = self.envmap.get("EDITOR") orelse "vi";
+                    try self.execute_interactive_command(&[_][]const u8{ editor, path });
+
+                    const new_config = config_mod.Config.load(self.alloc, self.paths.config_path) catch |e| {
+                        try self._toast(.{ .err = e }, try self.alloc.dupe(u8, "Could not reload config"));
+                        return;
+                    };
+                    self.config.deinit(self.alloc);
+                    self.config = new_config;
+
+                    self.whitespace_mode = .none;
+                    if (self.config.default_whitespace) |ws| {
+                        if (std.meta.stringToEnum(WhitespaceMode, ws)) |mode| {
+                            self.whitespace_mode = mode;
+                        }
+                    }
+
+                    try self.jj_request(.workspace_list);
                     try self._send_event(.rerender);
                 },
                 .yank_bookmark => {

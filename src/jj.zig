@@ -85,14 +85,6 @@ pub const Schema = struct {
             }
         },
     };
-    pub const Workspace = struct {
-        name: []const u8,
-        commit_id: []const u8,
-        change_id: []const u8,
-        description: []const u8 = "",
-        current: bool = false,
-    };
-
     pub const FileTreeDiffEntry = struct {
         pub const Status = enum {
             modified,
@@ -291,20 +283,61 @@ pub const Bookmark = struct {
 };
 
 pub const Workspace = struct {
-    pub const Parsed = Template(
-        Schema.Workspace,
-        \\concat(
-        \\  "{\"name\":", json(self.name()),
-        \\  ",\"commit_id\":", json(self.target().commit_id()),
-        \\  ",\"change_id\":", json(self.target().change_id()),
-        \\  ",\"description\":", json(self.target().description().first_line()),
-        \\  ",\"current\":", if(self.target().current_working_copy(), "true", "false"),
-        \\  "}"
-        \\) ++ "
-    ++ template_sep.escaped ++
-        "\n\"",
-        template_sep.sep,
-    );
+    // Root is emitted last (and outside JSON) because jj renders it as an
+    // `<Error: ...>` string when a workspace's path isn't recorded.
+    pub const template =
+        \\self.name() ++ "\x1f" ++
+        \\self.target().commit_id() ++ "\x1f" ++
+        \\self.target().change_id() ++ "\x1f" ++
+        \\self.target().description().first_line() ++ "\x1f" ++
+        \\if(self.target().current_working_copy(), "true", "false") ++ "\x1f" ++
+        \\self.root() ++ "\n"
+    ;
+
+    pub const Entry = struct {
+        name: []const u8,
+        commit_id: []const u8,
+        change_id: []const u8,
+        description: []const u8,
+        current: bool,
+        root: ?[]const u8,
+    };
+
+    pub const Iterator = struct {
+        it: utils_mod.LineIterator,
+
+        pub fn init(buf: []const u8) @This() {
+            return .{ .it = .init(buf) };
+        }
+
+        pub fn reset(self: *@This(), buf: []const u8) void {
+            self.it = .init(buf);
+        }
+
+        pub fn next(self: *@This()) ?Entry {
+            while (self.it.next()) |line| {
+                if (line.len == 0) continue;
+
+                var fields = std.mem.splitScalar(u8, line, 0x1f);
+                const name = fields.next() orelse continue;
+                const commit_id = fields.next() orelse continue;
+                const change_id = fields.next() orelse continue;
+                const description = fields.next() orelse continue;
+                const current = fields.next() orelse continue;
+                const root_str = fields.next() orelse "";
+
+                return .{
+                    .name = name,
+                    .commit_id = commit_id,
+                    .change_id = change_id,
+                    .description = description,
+                    .current = std.mem.eql(u8, current, "true"),
+                    .root = if (std.mem.startsWith(u8, root_str, "<Error:")) null else root_str,
+                };
+            }
+            return null;
+        }
+    };
 };
 
 pub const Change = struct {

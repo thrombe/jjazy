@@ -755,7 +755,7 @@ pub const JujutsuServer = struct {
         workspace_list,
         workspace_add: struct { path: []const u8, name: ?[]const u8 = null, revision: ?[]const u8 = null },
         workspace_forget: []const u8,
-        workspace_rename: []const u8,
+        workspace_rename: struct { root: []const u8, name: []const u8 },
         workspace_update_stale: []const u8,
         switch_workspace: []const u8,
         command: struct {
@@ -1149,7 +1149,7 @@ pub const JujutsuServer = struct {
                         "workspace",
                         "list",
                         "--template",
-                        jj_mod.Workspace.Parsed.template,
+                        jj_mod.Workspace.template,
                     });
                     const res = cmd.exec_capture(self.alloc, temp) catch |e| {
                         utils_mod.dump_error(e);
@@ -1183,10 +1183,11 @@ pub const JujutsuServer = struct {
                     };
                     try self.events.send(.{ .jj = .{ .req = request.req, .res = .{ .ok = .from(res) } } });
                 },
-                .workspace_rename => |name| {
+                .workspace_rename => |v| {
                     var cmd = utils_mod.Command.init(temp);
                     defer cmd.deinit();
-                    _ = try cmd.add_args(&[_][]const u8{ "jj", "workspace", "rename", name });
+                    cmd.cwd = v.root;
+                    _ = try cmd.add_args(&[_][]const u8{ "jj", "workspace", "rename", v.name });
                     const res = cmd.exec_capture(self.alloc, temp) catch |e| {
                         utils_mod.dump_error(e);
                         continue;
@@ -1449,6 +1450,8 @@ pub const App = struct {
     repo_root_path: []const u8 = &.{},
     pending_workspace_root: ?[]const u8 = null,
     pending_workspace_string: ?[]const u8 = null,
+    workspace_busy: bool = false,
+    workspace_add_after_config: bool = false,
     workspace_base_change: Change = .{},
 
     const CommandResult = struct {
@@ -2918,6 +2921,8 @@ pub const App = struct {
 
         const configured = self.config.workspace_root orelse return error.WorkspaceRootNotConfigured;
         const expanded = try config_mod.expandHome(alloc, self.paths.home, configured);
+        defer alloc.free(expanded);
+        if (!std.fs.path.isAbsolute(expanded)) return error.WorkspaceRootMustBeAbsolute;
         const repo_name = std.fs.path.basename(self.repo_root_path);
         return std.fs.path.join(alloc, &.{ expanded, repo_name, name });
     }
@@ -3188,6 +3193,7 @@ pub const App = struct {
                 try self._send_event(.rerender);
             },
             .workspace_switched => |ok| {
+                self.workspace_busy = false;
                 if (!ok) {
                     if (self.pending_workspace_root) |root| {
                         self.alloc.free(root);
@@ -3201,6 +3207,8 @@ pub const App = struct {
                     self.workspace_root_path = root;
                     self.pending_workspace_root = null;
                 }
+                // Reset workspace-derived UI state. Repo-wide caches (log,
+                // bookmark, diff contents) stay valid because the repo is shared.
                 self.state = .{ .log = .list };
                 self.file_tree_from = null;
                 self.renderer.text_input.reset();
@@ -3866,16 +3874,18 @@ pub const App = struct {
                 },
                 .workspace_add_start => {
                     self.renderer.text_input.reset();
-                    self.state = .{ .workspace = if (self.config.workspace_root == null) .config_root else .add };
+                    self.workspace_add_after_config = self.config.workspace_root == null;
+                    self.state = .{ .workspace = if (self.workspace_add_after_config) .config_root else .add };
                     try self._send_event(.rerender);
                 },
                 .workspace_rename_start => {
-                    self.renderer.text_input.reset();
-                    for (self.renderer.workspaces.rows.items) |row| {
-                        if (!row.current) continue;
-                        for (row.name) |c| try self.renderer.text_input.write(c);
-                        break;
+                    const row = self.renderer.workspaces.selected orelse return;
+                    if (row.path == null) {
+                        try self._toast(.{ .err = error.WorkspacePathUnknown }, try self.alloc.dupe(u8, "Workspace path is unknown"));
+                        return;
                     }
+                    self.renderer.text_input.reset();
+                    for (row.name) |c| try self.renderer.text_input.write(c);
                     self.state = .{ .workspace = .rename };
                     try self._send_event(.rerender);
                 },
@@ -3897,7 +3907,7 @@ pub const App = struct {
                     try self._send_event(.rerender);
                 },
                 .workspace_switch => {
-                    if (self.pending_workspace_root != null) return;
+                    if (self.workspace_busy or self.pending_workspace_root != null) return;
                     const row = self.renderer.workspaces.selected orelse return;
                     if (row.current) return;
                     const path = row.path orelse {
@@ -3907,6 +3917,7 @@ pub const App = struct {
                     if (self.pending_workspace_root) |old| self.alloc.free(old);
                     self.pending_workspace_root = try self.alloc.dupe(u8, path);
                     try self.jj_request(.{ .switch_workspace = self.pending_workspace_root.? });
+                    self.workspace_busy = true;
                 },
                 .workspace_goto_commit => {
                     const row = self.renderer.workspaces.selected orelse return;
@@ -3920,11 +3931,15 @@ pub const App = struct {
                     const path = row.path orelse return;
                     try self.renderer.screen.term.copyToClipboard(path);
                     try self._toast(.success, try self.alloc.dupe(u8, "Copied workspace path"));
+                    self.state = .{ .log = .list };
+                    try self._send_event(.rerender);
                 },
                 .workspace_update_stale => {
+                    if (self.workspace_busy) return;
                     const row = self.renderer.workspaces.selected orelse return;
                     const path = row.path orelse return;
                     try self.jj_request(.{ .workspace_update_stale = path });
+                    self.workspace_busy = true;
                 },
                 .workspace_confirm => {
                     const mode = switch (self.state) {
@@ -3934,6 +3949,7 @@ pub const App = struct {
                     switch (mode) {
                         .search => self.state = .{ .workspace = .view },
                         .add => {
+                            if (self.workspace_busy) return;
                             const name = self.renderer.text_input.text.items;
                             if (name.len == 0 or std.mem.indexOfAny(u8, name, "/\\") != null or std.mem.eql(u8, name, "..")) {
                                 try self._toast(.warn, try self.alloc.dupe(u8, "Invalid workspace name"));
@@ -3943,6 +3959,14 @@ pub const App = struct {
                                 try self._toast(.{ .err = e }, try self.alloc.dupe(u8, "Could not resolve workspace path"));
                                 return;
                             };
+                            if (std.fs.cwd().access(path, .{})) |_| {
+                                try self._toast(.warn, try self.alloc.dupe(u8, "Workspace path already exists"));
+                                self.alloc.free(path);
+                                return;
+                            } else |e| switch (e) {
+                                error.FileNotFound => {},
+                                else => {},
+                            }
                             if (self.pending_workspace_string) |old| self.alloc.free(old);
                             self.pending_workspace_string = path;
                             if (std.fs.path.dirname(path)) |dir| {
@@ -3952,33 +3976,50 @@ pub const App = struct {
                                 .path = path,
                                 .revision = self.workspace_base_change.hash[0..],
                             } });
+                            self.workspace_busy = true;
                             self.state = .{ .workspace = .view };
                             self.renderer.text_input.reset();
                         },
                         .rename => {
+                            if (self.workspace_busy) return;
+                            const row = self.renderer.workspaces.selected orelse return;
+                            const root = row.path orelse return;
                             const name = self.renderer.text_input.text.items;
                             if (name.len == 0) return;
                             if (self.pending_workspace_string) |old| self.alloc.free(old);
                             self.pending_workspace_string = try self.alloc.dupe(u8, name);
-                            try self.jj_request(.{ .workspace_rename = self.pending_workspace_string.? });
+                            try self.jj_request(.{ .workspace_rename = .{
+                                .root = root,
+                                .name = self.pending_workspace_string.?,
+                            } });
+                            self.workspace_busy = true;
                             self.state = .{ .workspace = .view };
                             self.renderer.text_input.reset();
                         },
                         .config_root => {
-                            const root = self.renderer.text_input.text.items;
+                            const root = std.mem.trim(u8, self.renderer.text_input.text.items, &std.ascii.whitespace);
                             if (root.len == 0) return;
+                            const expanded = try config_mod.expandHome(temp, self.paths.home, root);
+                            if (!std.fs.path.isAbsolute(expanded)) {
+                                try self._toast(.warn, try self.alloc.dupe(u8, "workspace_root must be an absolute path"));
+                                return;
+                            }
                             try self.config.setWorkspaceRoot(self.alloc, root);
-                            self.config.save(self.paths.config_path) catch |e| {
+                            self.config.save(self.alloc, self.paths.config_path) catch |e| {
                                 try self._toast(.{ .err = e }, try self.alloc.dupe(u8, "Could not save config"));
                                 return;
                             };
                             try self.jj_request(.workspace_list);
-                            self.state = .{ .workspace = .view };
+                            const continue_add = self.workspace_add_after_config;
+                            self.workspace_add_after_config = false;
+                            self.state = .{ .workspace = if (continue_add) .add else .view };
                             self.renderer.text_input.reset();
                         },
                         .confirm_forget => {
+                            if (self.workspace_busy) return;
                             const row = self.renderer.workspaces.selected orelse return;
                             try self.jj_request(.{ .workspace_forget = row.name });
+                            self.workspace_busy = true;
                             self.state = .{ .workspace = .view };
                         },
                         .view => {},
@@ -3994,6 +4035,7 @@ pub const App = struct {
                         .view => self.state = .{ .log = .list },
                         else => self.state = .{ .workspace = .view },
                     }
+                    self.workspace_add_after_config = false;
                     self.renderer.text_input.reset();
                     try self._send_event(.rerender);
                 },
@@ -4891,6 +4933,7 @@ pub const App = struct {
                     }
                 },
                 .workspace_add, .workspace_forget, .workspace_rename, .workspace_update_stale => {
+                    self.workspace_busy = false;
                     if (self.pending_workspace_string) |str| {
                         self.alloc.free(str);
                         self.pending_workspace_string = null;
@@ -4899,7 +4942,9 @@ pub const App = struct {
                         .ok => |buf| {
                             self.alloc.free(buf.buf);
                             try self._toast(.success, try self.alloc.dupe(u8, "Workspace updated"));
-                            try self.jj_request(.workspace_list);
+                            self.state = .{ .log = .list };
+                            self.renderer.text_input.reset();
+                            try self.jj_request(.{ .log = .{ .n = self.renderer.log.limit } });
                         },
                         .err => |buf| try self._toast(.{ .err = error.WorkspaceCommandFailed }, buf.buf),
                         else => unreachable,

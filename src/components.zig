@@ -1158,13 +1158,12 @@ pub const WorkspaceRow = struct {
     description: []const u8,
     current: bool,
     path: ?[]const u8,
-    search_label: []const u8,
 };
 
 const WorkspaceSlate = struct {
     alloc: std.mem.Allocator,
     buf: []const u8 = &.{},
-    it: jj_mod.Workspace.Parsed.Iterator,
+    it: jj_mod.Workspace.Iterator,
     y: i32 = 0,
     skip_y: i32 = 0,
 
@@ -1182,7 +1181,7 @@ const WorkspaceSlate = struct {
         return .{
             .alloc = alloc,
             .arena = .init(alloc),
-            .it = .init(alloc, &.{}),
+            .it = .init(&.{}),
             .rows = .init(alloc),
             .search_labels = .init(alloc),
             .searcher = .init(alloc, .{}),
@@ -1192,7 +1191,6 @@ const WorkspaceSlate = struct {
 
     fn deinit(self: *@This()) void {
         self.alloc.free(self.buf);
-        self.it.deinit();
         self.rows.deinit();
         self.search_labels.deinit();
         self.arena.deinit();
@@ -1221,9 +1219,15 @@ const WorkspaceSlate = struct {
         self.search_labels.clearRetainingCapacity();
 
         self.it.reset(self.buf);
-        while (try self.it.next()) |workspace| {
-            const w = workspace.parsed;
-            const path = app.workspacePathFor(arena, w.name, w.current) catch null;
+        while (self.it.next()) |w| {
+            const path: ?[]const u8 = if (w.root) |root|
+                try arena.dupe(u8, root)
+            else if (w.current)
+                try arena.dupe(u8, app.workspace_root_path)
+            else if (std.mem.eql(u8, w.name, "default"))
+                try arena.dupe(u8, app.repo_root_path)
+            else
+                null;
 
             var label = std.ArrayList(u8).init(arena);
             try label.appendSlice(w.name);
@@ -1240,17 +1244,15 @@ const WorkspaceSlate = struct {
                 try label.appendSlice(p);
             }
 
-            const row = WorkspaceRow{
+            try self.rows.append(.{
                 .name = try arena.dupe(u8, w.name),
                 .commit_id = try arena.dupe(u8, w.commit_id),
                 .change_id = try arena.dupe(u8, w.change_id),
                 .description = try arena.dupe(u8, w.description),
                 .current = w.current,
                 .path = path,
-                .search_label = label.items,
-            };
-            try self.rows.append(row);
-            try self.search_labels.append(row.search_label);
+            });
+            try self.search_labels.append(label.items);
         }
     }
 
@@ -1299,16 +1301,21 @@ const WorkspaceSlate = struct {
         try surface.draw_border_heading(" Workspaces ");
         try surface.apply_style(.reset);
 
-        if (app.config.workspace_root == null) {
+        if (app.paths.config_path == null) {
+            try surface.apply_style(.{ .foreground_color = .from_theme(.warnings) });
+            try surface.draw_bufln(" XDG_CONFIG_HOME is not set. Set it to configure jjazy.");
+            try surface.apply_style(.reset);
+        } else if (app.config.workspace_root == null) {
             try surface.apply_style(.{ .foreground_color = .from_theme(.warnings) });
             try surface.draw_bufln(" workspace_root is not configured. Press 'c' to set it.");
             try surface.apply_style(.reset);
         }
 
-        var gutter = try surface.split_x(2, .gap, .right);
+        var gutter = try surface.split_x(3, .none, .right);
 
         self.y = @max(0, self.y);
         if (self.skip_y > self.y) self.skip_y = self.y;
+        self.selected = null;
 
         const total: usize = if (querying) self.searched_rows.len else self.rows.items.len;
         var i: i32 = 0;
@@ -1345,15 +1352,20 @@ const WorkspaceSlate = struct {
                 try surface.apply_style(.{ .foreground_color = .from_theme(.dim_text) });
                 try surface.draw_buf(shown);
                 try surface.apply_style(.reset);
+            } else {
+                try surface.draw_buf(" ");
+                try surface.apply_style(.{ .foreground_color = .from_theme(.dim_text) });
+                try surface.draw_buf("(path unknown)");
+                try surface.apply_style(.reset);
             }
 
             try surface.new_line();
 
             if (i == self.y) {
                 self.selected = row;
-                try gutter.draw_bufln("->");
+                try gutter.draw_bufln("-> ");
             } else {
-                try gutter.new_line();
+                try gutter.draw_bufln("   ");
             }
 
             if (surface.is_full()) break;
@@ -2814,6 +2826,14 @@ pub const Renderer = struct {
                     try self.text_input.draw(&input_box, tropes.bookmark_search_enabled);
                 }
 
+                var confirm_box: ?Surface = null;
+                if (std.meta.eql(state, .{ .bookmark = .confirm_forget })) {
+                    var box = try surface.split_y(3, .none, .bottom);
+                    try box.clear();
+                    try box.draw_border(symbols.thin.rounded);
+                    confirm_box = box;
+                }
+
                 if (std.meta.eql(state, .{ .bookmark = .view_goto }) or std.meta.eql(state, .{ .bookmark = .search_goto })) {
                     try self.bookmarks.render(&surface, self, app, .{}, .{ .expand_conflicts = true }, .{});
                 } else if (state == .bookmark) {
@@ -2826,12 +2846,10 @@ pub const Renderer = struct {
                     try self.bookmarks.render(&surface, self, app, .{}, .{ .remotes = false }, .{ .targets = false });
                 } else unreachable;
 
-                if (std.meta.eql(state, .{ .bookmark = .confirm_forget })) {
-                    var input_box = try surface.split_y(3, .none, .bottom);
-                    try input_box.clear();
-                    try input_box.draw_border(symbols.thin.rounded);
-                    try input_box.draw_border_heading(" Confirm ");
-                    try input_box.draw_buf("Forget bookmark? Enter = yes, Escape = no");
+                if (confirm_box) |box_val| {
+                    var box = box_val;
+                    try box.draw_border_heading(" Confirm ");
+                    try box.draw_buf("Forget bookmark? Enter = yes, Escape = no");
                 }
             }
 

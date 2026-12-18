@@ -9,7 +9,13 @@ pub const Paths = struct {
         const home = if (std.posix.getenv("HOME")) |v| try alloc.dupe(u8, v) else null;
         errdefer if (home) |h| alloc.free(h);
 
-        const xdg = if (std.posix.getenv("XDG_CONFIG_HOME")) |v| try alloc.dupe(u8, v) else null;
+        // XDG Base Directory spec: default to $HOME/.config when unset.
+        const xdg = if (std.posix.getenv("XDG_CONFIG_HOME")) |v|
+            try alloc.dupe(u8, v)
+        else if (home) |h|
+            try std.fs.path.join(alloc, &.{ h, ".config" })
+        else
+            null;
         errdefer if (xdg) |x| alloc.free(x);
 
         return .{
@@ -30,10 +36,12 @@ pub const Paths = struct {
 pub const Config = struct {
     workspace_root: ?[]const u8 = null,
     default_whitespace: ?[]const u8 = null,
+    raw: ?[]const u8 = null,
 
     pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {
         if (self.workspace_root) |root| alloc.free(root);
         if (self.default_whitespace) |ws| alloc.free(ws);
+        if (self.raw) |raw| alloc.free(raw);
         self.* = .{};
     }
 
@@ -48,6 +56,8 @@ pub const Config = struct {
 
         const contents = try file.readToEndAlloc(alloc, 1024 * 1024);
         defer alloc.free(contents);
+        const raw = try alloc.dupe(u8, contents);
+        errdefer alloc.free(raw);
 
         const Disk = struct {
             workspace_root: ?[]const u8 = null,
@@ -67,24 +77,55 @@ pub const Config = struct {
                 if (ws.len > 0) try alloc.dupe(u8, ws) else null
             else
                 null,
+            .raw = raw,
         };
     }
 
-    pub fn save(self: *const @This(), config_path: ?[]const u8) !void {
+    pub fn save(self: *@This(), alloc: std.mem.Allocator, config_path: ?[]const u8) !void {
         const path = config_path orelse return error.XdgConfigHomeNotSet;
 
         if (std.fs.path.dirname(path)) |dir| {
             try std.fs.cwd().makePath(dir);
         }
 
+        var out = std.ArrayList(u8).init(alloc);
+        defer out.deinit();
+
+        var wrote = false;
+        if (self.raw) |raw| {
+            if (std.json.parseFromSlice(std.json.Value, alloc, raw, .{})) |parsed_const| {
+                var parsed = parsed_const;
+                defer parsed.deinit();
+                if (parsed.value == .object) {
+                    if (self.workspace_root) |root| {
+                        try parsed.value.object.put("workspace_root", .{ .string = root });
+                    } else {
+                        _ = parsed.value.object.orderedRemove("workspace_root");
+                    }
+                    if (self.default_whitespace) |ws| {
+                        try parsed.value.object.put("default_whitespace", .{ .string = ws });
+                    } else {
+                        _ = parsed.value.object.orderedRemove("default_whitespace");
+                    }
+                    try std.json.stringify(parsed.value, .{ .whitespace = .indent_2 }, out.writer());
+                    wrote = true;
+                }
+            } else |_| {}
+        }
+        if (!wrote) {
+            try std.json.stringify(.{
+                .workspace_root = self.workspace_root,
+                .default_whitespace = self.default_whitespace,
+            }, .{ .whitespace = .indent_2 }, out.writer());
+        }
+        try out.append('\n');
+
         const file = try std.fs.createFileAbsolute(path, .{});
         defer file.close();
+        try file.writeAll(out.items);
 
-        try std.json.stringify(.{
-            .workspace_root = self.workspace_root,
-            .default_whitespace = self.default_whitespace,
-        }, .{ .whitespace = .indent_2 }, file.writer());
-        try file.writeAll("\n");
+        if (self.raw) |old| alloc.free(old);
+        self.raw = try alloc.dupe(u8, out.items);
     }
 
     pub fn setWorkspaceRoot(self: *@This(), alloc: std.mem.Allocator, root: []const u8) !void {
@@ -93,6 +134,9 @@ pub const Config = struct {
     }
 };
 
+/// Find the main workspace root for the shared repository.
+/// In the main workspace `.jj/repo` is a directory. In a secondary workspace
+/// it is a file pointing at the main workspace's `.jj/repo`.
 pub fn resolveRepoRoot(alloc: std.mem.Allocator, workspace_root: []const u8) ![]const u8 {
     const jj_dir = try std.fs.path.join(alloc, &.{ workspace_root, ".jj" });
     defer alloc.free(jj_dir);

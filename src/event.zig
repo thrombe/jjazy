@@ -386,6 +386,48 @@ pub const action_help = [_]struct {
         .action = .yank_bookmark,
         .help = "Yank bookmark names",
     },
+    .{
+        .action = .cycle_whitespace,
+        .help = "Cycle whitespace mode",
+    },
+};
+
+pub const WhitespaceMode = enum {
+    none,
+    ignore_space_change,
+    ignore_all_space,
+
+    pub fn next(self: @This()) @This() {
+        return switch (self) {
+            .none => .ignore_space_change,
+            .ignore_space_change => .ignore_all_space,
+            .ignore_all_space => .none,
+        };
+    }
+
+    pub fn flag(self: @This()) []const u8 {
+        return switch (self) {
+            .none => "",
+            .ignore_space_change => "--ignore-space-change",
+            .ignore_all_space => "--ignore-all-space",
+        };
+    }
+
+    pub fn label(self: @This()) []const u8 {
+        return switch (self) {
+            .none => "whitespace: normal",
+            .ignore_space_change => "whitespace: ignore change",
+            .ignore_all_space => "whitespace: ignore all",
+        };
+    }
+
+    pub fn status(self: @This()) []const u8 {
+        return switch (self) {
+            .none => "ws:normal",
+            .ignore_space_change => "ws:ignore-change",
+            .ignore_all_space => "ws:ignore-all",
+        };
+    }
 };
 
 pub const LogMode = enum { list, diff, diff_search, yank };
@@ -594,6 +636,7 @@ pub const Action = union(enum) {
     yank_commit,
     yank_change,
     yank_bookmark,
+    cycle_whitespace,
 };
 
 pub const JujutsuServer = struct {
@@ -610,8 +653,8 @@ pub const JujutsuServer = struct {
         log: struct { n: u32, reset_pos: bool = false },
         oplog: struct { n: u32, reset_pos: bool = false },
         bookmark,
-        diff: struct { change: Change, context: u32 },
-        opshow: Operation,
+        diff: struct { change: Change, context: u32, whitespace: WhitespaceMode = .none },
+        opshow: struct { op: Operation, context: u32 = 3, whitespace: WhitespaceMode = .none },
         evolog: Change,
         file_tree: components_mod.FileTreeSlate.RangeContext,
         file_content: struct {
@@ -620,6 +663,7 @@ pub const JujutsuServer = struct {
             path: []const u8,
             mode: FileContentMode,
             context: u32,
+            whitespace: WhitespaceMode = .none,
         },
         git_fetch: struct { branch: ?[]const u8, remote: ?[]const u8 },
         git_push: struct { branch: ?[]const u8, remote: ?[]const u8, allow_new: bool },
@@ -778,28 +822,23 @@ pub const JujutsuServer = struct {
                         "-r",
                         v.change.hash[0..],
                     });
+                    if (v.whitespace != .none) _ = try stat_cmd.arg(v.whitespace.flag());
                     const stat = stat_cmd.exec_capture(self.alloc, temp) catch |e| {
                         utils_mod.dump_error(e);
                         continue;
                     };
                     errdefer self.alloc.free(stat);
 
-                    // jj diff -r lqo --tool delta --config merge-tools.delta.diff-args='["--diff-args=\"-U50\"", "$left", "$right"]'
                     var diff_cmd = utils_mod.Command.init(temp);
                     defer diff_cmd.deinit();
                     _ = try diff_cmd.add_args(&[_][]const u8{
-                        "jj",
-                        "--color",
-                        "always",
-                        "diff",
-                        "--tool",
-                        "delta",
-                        "--config",
-                        try std.fmt.allocPrint(temp,
-                            \\merge-tools.delta.diff-args=["--diff-args=\"-U{d}\"", "$left", "$right"]
-                        , .{v.context}),
-                        "-r",
-                        v.change.hash[0..],
+                        "sh",
+                        "-c",
+                        try std.fmt.allocPrint(
+                            temp,
+                            "jj --color never diff -r {s} --git --context {d} {s} | delta --paging=never || true",
+                            .{ v.change.hash[0..], v.context, v.whitespace.flag() },
+                        ),
                     });
                     const diff = diff_cmd.exec_capture(self.alloc, temp) catch |e| {
                         utils_mod.dump_error(e);
@@ -817,19 +856,23 @@ pub const JujutsuServer = struct {
                         },
                     } });
                 },
-                .opshow => |op| {
+                .opshow => |payload| {
                     var cmd = utils_mod.Command.init(temp);
                     defer cmd.deinit();
                     _ = try cmd.add_args(&[_][]const u8{
-                        "jj",
-                        "--color",
-                        "always",
-                        "op",
-                        "show",
-                        "--stat",
-                        "--tool",
-                        "delta",
-                        op.hash[0..],
+                        "sh",
+                        "-c",
+                        try std.fmt.allocPrint(
+                            temp,
+                            "jj --color always op show --stat {s} {s}; jj --color never op show --git --context {d} {s} {s} | delta --paging=never || true",
+                            .{
+                                payload.op.hash[0..],
+                                payload.whitespace.flag(),
+                                payload.context,
+                                payload.whitespace.flag(),
+                                payload.op.hash[0..],
+                            },
+                        ),
                     });
                     const stat = cmd.exec_capture(self.alloc, temp) catch |e| {
                         utils_mod.dump_error(e);
@@ -946,19 +989,20 @@ pub const JujutsuServer = struct {
                             payload.path,
                             payload.path,
                         }),
-                        // jj diff -r lqo --tool delta --config merge-tools.delta.diff-args='["--diff-args=\"-U50\"", "$left", "$right"]'
                         .diff => if (payload.from) |from|
-                            try std.fmt.allocPrint(temp, "jj diff --from {s} --to {s} 'root:\"{s}\"' --tool delta --config merge-tools.delta.diff-args='[\"--diff-args=-U{d}\", \"$left\", \"$right\"]'", .{
+                            try std.fmt.allocPrint(temp, "jj --color never diff --from {s} --to {s} --git --context {d} {s} 'root:\"{s}\"' | delta --paging=never || true", .{
                                 from.hash[0..],
                                 payload.to.hash[0..],
-                                payload.path,
                                 payload.context,
+                                payload.whitespace.flag(),
+                                payload.path,
                             })
                         else
-                            try std.fmt.allocPrint(temp, "jj diff -r {s} 'root:\"{s}\"' --tool delta --config merge-tools.delta.diff-args='[\"--diff-args=-U{d}\", \"$left\", \"$right\"]'", .{
+                            try std.fmt.allocPrint(temp, "jj --color never diff -r {s} --git --context {d} {s} 'root:\"{s}\"' | delta --paging=never || true", .{
                                 payload.to.id[0..],
-                                payload.path,
                                 payload.context,
+                                payload.whitespace.flag(),
+                                payload.path,
                             }),
                     };
                     var cmd = utils_mod.Command.init(temp);
@@ -1228,6 +1272,7 @@ pub const App = struct {
     jj: *JujutsuServer,
 
     state: State = .{ .log = .list },
+    whitespace_mode: WhitespaceMode = .none,
     file_tree_from: ?Change = null,
     file_tree_diff_context: u32 = 30,
 
@@ -2051,6 +2096,26 @@ pub const App = struct {
                 .focus_log,
             );
         }
+        {
+            defer map.reset();
+            try map.for_states(&[_]State{
+                .{ .log = .list },
+                .{ .log = .diff },
+                .{ .oplog = .list },
+                .{ .oplog = .diff },
+                .{ .evolog = .list },
+                .{ .evolog = .diff },
+                .{ .file_tree = .diff },
+                .{ .file_tree = .range_diff },
+                .{ .file_tree = .diff_content },
+                .{ .file_tree = .range_diff_content },
+            });
+            try map.add_one(
+                .{ .key = .{ .key = 'w' } },
+                null,
+                .cycle_whitespace,
+            );
+        }
         try map.add_one_for_state(
             .{ .log = .list },
             .{ .key = .{ .key = 'y' } },
@@ -2679,6 +2744,7 @@ pub const App = struct {
                         .from = res.from_hash,
                         .path = focused_file,
                         .context = res.context,
+                        .whitespace = self.whitespace_mode,
                     };
                     const cfile = self.renderer.file_show.filecache.get(key, .touch) orelse return;
 
@@ -2840,7 +2906,7 @@ pub const App = struct {
                         const diff = try self.diff.cache.getOrPut(change.hash);
                         if (!diff.found_existing) {
                             diff.val.* = .{};
-                            try self.jj_request(.{ .diff = change });
+                            try self.jj_request(.{ .diff = .{ .change = change, .whitespace = self.whitespace_mode } });
                         }
                     } else if (log.y + n < i) {
                         break;
@@ -2890,6 +2956,7 @@ pub const App = struct {
                         .from = res.from_hash,
                         .path = v.path,
                         .context = res.context,
+                        .whitespace = self.whitespace_mode,
                     };
 
                     var cfile: *components_mod.FileShowSlate.CachedFile = undefined;
@@ -2918,6 +2985,7 @@ pub const App = struct {
                                 .path = path_to_use,
                                 .mode = .diff,
                                 .context = res.context,
+                                .whitespace = self.whitespace_mode,
                             } });
                         }
                     } else {
@@ -2950,7 +3018,7 @@ pub const App = struct {
                         const diff = try self.opshow.cache.getOrPut(op.hash);
                         if (!diff.found_existing) {
                             diff.val.* = .{};
-                            try self.jj_request(.{ .opshow = op });
+                            try self.jj_request(.{ .opshow = .{ .op = op, .context = self.renderer.opshow.context, .whitespace = self.whitespace_mode } });
                         }
                     } else if (oplog.y + n < i) {
                         break;
@@ -2983,7 +3051,7 @@ pub const App = struct {
                     );
                     if (!diff.found_existing) {
                         diff.val.* = .{};
-                        try self.jj_request(.{ .diff = .{ .change = v.change, .context = v.context } });
+                        try self.jj_request(.{ .diff = .{ .change = v.change, .context = v.context, .whitespace = self.whitespace_mode } });
                     }
                 }
             },
@@ -2992,7 +3060,7 @@ pub const App = struct {
                     const diff = try self.renderer.opshow.getOrPut(op.hash, self.renderer.opshow.context);
                     if (!diff.found_existing) {
                         diff.val.* = .{};
-                        try self.jj_request(.{ .opshow = op });
+                        try self.jj_request(.{ .opshow = .{ .op = op, .context = self.renderer.opshow.context, .whitespace = self.whitespace_mode } });
                     }
                 }
             },
@@ -3371,6 +3439,7 @@ pub const App = struct {
                                             .from = res.from_hash,
                                             .path = focused_file,
                                             .context = res.context,
+                                            .whitespace = self.whitespace_mode,
                                         };
                                         if (self.renderer.file_show.filecache.get(key_lookup, .touch)) |cfile| {
                                             switch (target.dir) {
@@ -3452,6 +3521,17 @@ pub const App = struct {
                 .yank_bookmark => {
                     try self._yankFocused(.bookmark, temp);
                     self.state = .{ .log = .list };
+                    try self._send_event(.rerender);
+                },
+                .cycle_whitespace => {
+                    self.whitespace_mode = self.whitespace_mode.next();
+                    self.renderer.diff.whitespace = self.whitespace_mode;
+                    self.renderer.opshow.whitespace = self.whitespace_mode;
+                    switch (self.state) {
+                        .file_tree => try self._send_event(.file_show_scroll_update),
+                        .oplog => try self._send_event(.op_update),
+                        else => try self._send_event(.scroll_update),
+                    }
                     try self._send_event(.rerender);
                 },
                 .resize_master => |dir| switch (dir) {
@@ -4180,6 +4260,7 @@ pub const App = struct {
                             const empty_diff = self.renderer.diff.cache.get(.{
                                 .hash = req.change.hash,
                                 .context = req.context,
+                                .whitespace = req.whitespace,
                             }, .touch);
 
                             if (empty_diff) |d| {
@@ -4216,7 +4297,7 @@ pub const App = struct {
                 .opshow => |req| {
                     switch (res.res) {
                         .ok => |op| {
-                            self.renderer.opshow.get(req.hash, .touch).?.* = .{ .buf = op };
+                            self.renderer.opshow.get(req.op.hash, .touch).?.* = .{ .buf = op };
                         },
                         .err => |buf| try self._toast(.{ .err = error.JJOpShowFailed }, buf.buf),
                         else => unreachable,
@@ -4252,6 +4333,7 @@ pub const App = struct {
                                 .from = if (req.from) |f| f.hash else null,
                                 .path = req.path,
                                 .context = req.context,
+                                .whitespace = req.whitespace,
                             };
                             const file = self.renderer.file_show.filecache.get(key_lookup, .touch);
                             if (file) |f| {

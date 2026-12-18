@@ -706,10 +706,12 @@ fn DiffSlate(Op: type) type {
         cache: Cache,
         searcher: search_mod.SublimeSearcher,
         context: u32 = 3,
+        whitespace: event_mod.WhitespaceMode = .none,
 
         const Hash = struct {
             hash: Op.Hash,
             context: u32,
+            whitespace: event_mod.WhitespaceMode,
         };
         pub const Diff = struct {
             y: i32 = 0,
@@ -735,15 +737,15 @@ fn DiffSlate(Op: type) type {
         }
 
         pub fn put(self: *@This(), hash: Op.Hash, context: u32, val: Diff) !void {
-            try self.cache.put(.{ .hash = hash, .context = context }, val);
+            try self.cache.put(.{ .hash = hash, .context = context, .whitespace = self.whitespace }, val);
         }
 
         pub fn get(self: *@This(), hash: Op.Hash, op: Cache.Op) ?*Diff {
-            return self.cache.get(.{ .hash = hash, .context = self.context }, op);
+            return self.cache.get(.{ .hash = hash, .context = self.context, .whitespace = self.whitespace }, op);
         }
 
         pub fn getOrPut(self: *@This(), hash: Op.Hash, context: u32) !Cache.GetOrPutEntry {
-            return try self.cache.getOrPut(.{ .hash = hash, .context = context });
+            return try self.cache.getOrPut(.{ .hash = hash, .context = context, .whitespace = self.whitespace });
         }
 
         fn update_search(self: *@This(), diff: *Diff, query: []const u8, width_table: *unicode_mod.WidthTable) !bool {
@@ -2093,6 +2095,7 @@ pub const FileShowSlate = struct {
         from: ?jj_mod.Change.Hash = null,
         path: []const u8,
         context: u32,
+        whitespace: event_mod.WhitespaceMode = .none,
     };
 
     pub const CachedFile = struct {
@@ -2137,6 +2140,7 @@ pub const FileShowSlate = struct {
             .from = if (from) |f| f.hash else null,
             .path = focused_file.?,
             .context = context,
+            .whitespace = app.whitespace_mode,
         };
 
         defer while (self.filecache.retaining_pop(100)) |e| {
@@ -2373,7 +2377,7 @@ pub const Renderer = struct {
         try split_surf.apply_style(.reset);
     }
 
-    fn render_status_bar(self: *@This(), surface: *Surface, state: event_mod.State, temp: std.mem.Allocator) !void {
+    fn render_status_bar(self: *@This(), surface: *Surface, state: event_mod.State, whitespace: event_mod.WhitespaceMode, temp: std.mem.Allocator) !void {
         if (options.env == .debug) {
             var colors = try surface.split_x(-32, .none, .left);
 
@@ -2397,6 +2401,16 @@ pub const Renderer = struct {
             try surface.apply_style(.bold);
             try surface.draw_buf(" ");
             try surface.draw_buf(state.short_display());
+            try surface.draw_buf(" ");
+            try surface.apply_style(.reset);
+
+            // Separate badge for the whitespace mode.
+            try surface.draw_buf(" ");
+            try surface.apply_style(.{ .background_color = .from_theme(.default_foreground) });
+            try surface.apply_style(.{ .foreground_color = .from_theme(.default_background) });
+            try surface.apply_style(.bold);
+            try surface.draw_buf(" ");
+            try surface.draw_buf(whitespace.status());
             try surface.draw_buf(" ");
             try surface.apply_style(.reset);
 
@@ -2442,7 +2456,7 @@ pub const Renderer = struct {
 
             var bar = try status.split_y(-1, .none, .top);
             // defer self._register_mouse_region(.none, &bar);
-            try self.render_status_bar(&bar, state, temp);
+            try self.render_status_bar(&bar, state, app.whitespace_mode, temp);
 
             const size = status.size();
             var diffs = try status.split_x(cast(i32, cast(f32, size.x) * @max(self.x_split, 0)), .border, .left);
@@ -2499,6 +2513,7 @@ pub const Renderer = struct {
                                     .from = res.from_hash,
                                     .path = focused_file.?,
                                     .context = res.context,
+                                    .whitespace = app.whitespace_mode,
                                 };
                                 if (self.file_show.filecache.get(key, .touch)) |cfile| {
                                     if (cfile.search.matches.items.len > 0) {

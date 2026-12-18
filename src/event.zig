@@ -2601,21 +2601,9 @@ pub const App = struct {
         return event;
     }
 
-    fn _copyToClipboard(self: *@This(), text: []const u8) !void {
-        // OSC 52: ask the terminal to put this on the system clipboard.
-        var encoded_buf: [64]u8 = undefined;
-        const encoded_len = std.base64.standard.Encoder.calcSize(text.len);
-        std.debug.assert(encoded_len <= encoded_buf.len);
-        const encoded = std.base64.standard.Encoder.encode(encoded_buf[0..encoded_len], text);
-
-        var seq_buf: [96]u8 = undefined;
-        const seq = try std.fmt.bufPrint(&seq_buf, "\x1B]52;c;{s}\x07", .{encoded});
-        try self.renderer.screen.term.tty.writeAll(seq);
-    }
-
     fn _yankFocused(self: *@This(), kind: enum { commit, change }) !void {
         const change = self.renderer.log.focused_change;
-        try self._copyToClipboard(switch (kind) {
+        try self.renderer.screen.term.copyToClipboard(switch (kind) {
             .commit => change.hash[0..],
             .change => change.id[0..],
         });

@@ -53,6 +53,10 @@ pub const codes = struct {
         pub const reset = "\x1B[0m";
         pub const invert = "\x1B[7m";
     };
+    pub const clipboard = struct {
+        // OSC 52: set the system clipboard.
+        pub const set = "\x1B]52;c;{s}\x07";
+    };
 
     pub const kitty = struct {
         // https://sw.kovidgoyal.net/kitty/keyboard-protocol/?utm_source=chatgpt.com#progressive-enhancement
@@ -1322,6 +1326,17 @@ pub const Term = struct {
         try std.posix.tcsetattr(self.tty.handle, .FLUSH, self.cooked_termios.?);
         self.raw = null;
         self.cooked_termios = null;
+    }
+
+    pub fn copyToClipboard(self: *@This(), text: []const u8) !void {
+        const encoded_len = std.base64.standard.Encoder.calcSize(text.len);
+        const encoded = try self.alloc.alloc(u8, encoded_len);
+        defer self.alloc.free(encoded);
+        _ = std.base64.standard.Encoder.encode(encoded, text);
+
+        const seq = try std.fmt.allocPrint(self.alloc, codes.clipboard.set, .{encoded});
+        defer self.alloc.free(seq);
+        try self.tty.writeAll(seq);
     }
 
     pub fn fancy_features_that_break_gdb(self: *@This(), set: enum { enable, disable }, v: struct {

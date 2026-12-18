@@ -384,6 +384,10 @@ pub const action_help = [_]struct {
         .help = "Yank change id",
     },
     .{
+        .action = .yank_workspace_path,
+        .help = "Yank workspace path",
+    },
+    .{
         .action = .yank_bookmark,
         .help = "Yank bookmark names",
     },
@@ -710,6 +714,7 @@ pub const Action = union(enum) {
     start_yank,
     yank_commit,
     yank_change,
+    yank_workspace_path,
     yank_bookmark,
     yank_selected_bookmark,
     cycle_whitespace,
@@ -2358,6 +2363,11 @@ pub const App = struct {
                 .yank_change,
             );
             try map.add_one(
+                .{ .key = .{ .key = 'w' } },
+                null,
+                .yank_workspace_path,
+            );
+            try map.add_one(
                 .{ .key = .{ .key = 'b' } },
                 null,
                 .yank_bookmark,
@@ -3861,6 +3871,34 @@ pub const App = struct {
                 },
                 .yank_change => {
                     try self._yankFocused(.change, temp);
+                    self.state = .{ .log = .list };
+                    try self._send_event(.rerender);
+                },
+                .yank_workspace_path => {
+                    const change = self.renderer.log.focused_change;
+
+                    var found: ?components_mod.WorkspaceRow = null;
+                    for (self.renderer.workspaces.rows.items) |row| {
+                        if (!std.mem.startsWith(u8, row.commit_id, change.hash[0..])) continue;
+                        if (found == null or row.current) found = row;
+                        if (row.current) break;
+                    }
+
+                    const row = found orelse {
+                        try self._toast(.warn, try self.alloc.dupe(u8, "No workspace at focused commit"));
+                        self.state = .{ .log = .list };
+                        try self._send_event(.rerender);
+                        return;
+                    };
+                    const path = row.path orelse {
+                        try self._toast(.{ .err = error.WorkspacePathUnknown }, try self.alloc.dupe(u8, "Workspace path is unknown"));
+                        self.state = .{ .log = .list };
+                        try self._send_event(.rerender);
+                        return;
+                    };
+
+                    try self.renderer.screen.term.copyToClipboard(path);
+                    try self._toast(.success, try self.alloc.dupe(u8, "Copied workspace path"));
                     self.state = .{ .log = .list };
                     try self._send_event(.rerender);
                 },

@@ -1472,7 +1472,7 @@ pub const App = struct {
 
     var app: *@This() = undefined;
 
-    pub fn init(alloc: std.mem.Allocator) !*@This() {
+    pub fn init(alloc: std.mem.Allocator, paths: config_mod.Paths, config: config_mod.Config) !*@This() {
         const self: *@This() = try alloc.create(@This());
         errdefer alloc.destroy(self);
 
@@ -1508,15 +1508,6 @@ pub const App = struct {
             const trimmed = std.mem.trim(u8, root, &std.ascii.whitespace);
             try std.process.changeCurDir(trimmed);
         }
-
-        var paths = try config_mod.Paths.init(alloc);
-        errdefer paths.deinit(alloc);
-
-        var config = config_mod.Config.load(alloc, paths.config_path) catch |e| blk: {
-            utils_mod.dump_error(e);
-            break :blk config_mod.Config{};
-        };
-        errdefer config.deinit(alloc);
 
         const workspace_root_path = try std.process.getCwdAlloc(alloc);
         errdefer alloc.free(workspace_root_path);

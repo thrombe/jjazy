@@ -36,11 +36,13 @@ pub const Paths = struct {
 pub const Config = struct {
     workspace_root: ?[]const u8 = null,
     default_whitespace: ?[]const u8 = null,
+    log_file: ?[]const u8 = null,
     raw: ?[]const u8 = null,
 
     pub fn deinit(self: *@This(), alloc: std.mem.Allocator) void {
         if (self.workspace_root) |root| alloc.free(root);
         if (self.default_whitespace) |ws| alloc.free(ws);
+        if (self.log_file) |log_file| alloc.free(log_file);
         if (self.raw) |raw| alloc.free(raw);
         self.* = .{};
     }
@@ -63,6 +65,7 @@ pub const Config = struct {
         const Disk = struct {
             workspace_root: ?[]const u8 = null,
             default_whitespace: ?[]const u8 = null,
+            log_file: ?[]const u8 = null,
         };
         const parsed = try std.json.parseFromSlice(Disk, alloc, contents, .{
             .ignore_unknown_fields = true,
@@ -76,6 +79,10 @@ pub const Config = struct {
                 null,
             .default_whitespace = if (parsed.value.default_whitespace) |ws|
                 if (ws.len > 0) try alloc.dupe(u8, ws) else null
+            else
+                null,
+            .log_file = if (parsed.value.log_file) |log_file|
+                if (log_file.len > 0) try alloc.dupe(u8, log_file) else null
             else
                 null,
             .raw = raw,
@@ -108,6 +115,11 @@ pub const Config = struct {
                     } else {
                         _ = parsed.value.object.orderedRemove("default_whitespace");
                     }
+                    if (self.log_file) |log_file| {
+                        try parsed.value.object.put("log_file", .{ .string = log_file });
+                    } else {
+                        _ = parsed.value.object.orderedRemove("log_file");
+                    }
                     try std.json.stringify(parsed.value, .{ .whitespace = .indent_2 }, out.writer());
                     wrote = true;
                 }
@@ -117,6 +129,7 @@ pub const Config = struct {
             try std.json.stringify(.{
                 .workspace_root = self.workspace_root,
                 .default_whitespace = self.default_whitespace,
+                .log_file = self.log_file,
             }, .{ .whitespace = .indent_2 }, out.writer());
         }
         try out.append('\n');

@@ -656,37 +656,46 @@ fn drawContentLine(
     };
 
     const Style = term_mod.TermStyledGraphemeIterator.Style;
+    const StyleSet = term_mod.TermStyledGraphemeIterator.StyleSet;
 
     scratch.clearRetainingCapacity();
     var it = try term_mod.TermStyledGraphemeIterator.init(width_table, line);
     var plain: u32 = 0;
-    var highlighting = false;
+    var emitted: ?StyleSet = null;
     while (try it.next()) |token| {
-        if (token.codepoint != null) {
-            try scratch.appendSlice(token.grapheme);
-            continue;
-        }
+        // Escape sequences update the iterator's style. Re-emitting from the
+        // parsed style keeps the highlight on top of whatever bat/delta set.
+        if (token.codepoint != null) continue;
 
         const start = plain;
         const end = plain + @as(u32, @intCast(token.grapheme.len));
-        if (!highlighting and start <= m.start and end > m.start) {
-            // Current match: inverted background. Other matches: underlined.
-            const on: Style = if (current) .invert else .underline;
-            try on.write_to(scratch.writer());
-            highlighting = true;
+
+        var desired = it.style;
+        if (start < m.end and end > m.start) {
+            // Current match: inverted colors. Other matches: underlined.
+            if (current) {
+                std.mem.swap(term_mod.TermStyledGraphemeIterator.Color, &desired.foreground_color, &desired.background_color);
+            } else {
+                desired.underline = .single;
+            }
         }
+
+        if (emitted == null) {
+            // Each line is self-contained; start from a known style so
+            // leftover state from the previous line cannot leak in.
+            const reset: Style = .reset;
+            try reset.write_to(scratch.writer());
+            emitted = .{};
+        }
+        try emitted.?.write_diff(desired, scratch.writer());
+        emitted = desired;
+
         try scratch.appendSlice(token.grapheme);
         plain = end;
-        if (highlighting and plain >= m.end) {
-            // Turn off only the highlight, preserving bat/delta colors.
-            const off: Style = if (current) .no_invert else .no_underline;
-            try off.write_to(scratch.writer());
-            highlighting = false;
-        }
     }
-    if (highlighting) {
-        const off: Style = if (current) .no_invert else .no_underline;
-        try off.write_to(scratch.writer());
+    if (emitted != null) {
+        const reset: Style = .reset;
+        try reset.write_to(scratch.writer());
     }
     try surface.draw_bufln(scratch.items);
 }

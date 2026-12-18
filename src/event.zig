@@ -382,6 +382,10 @@ pub const action_help = [_]struct {
         .action = .yank_change,
         .help = "Yank change id",
     },
+    .{
+        .action = .yank_bookmark,
+        .help = "Yank bookmark names",
+    },
 };
 
 pub const LogMode = enum { list, diff, diff_search, yank };
@@ -589,6 +593,7 @@ pub const Action = union(enum) {
     start_yank,
     yank_commit,
     yank_change,
+    yank_bookmark,
 };
 
 pub const JujutsuServer = struct {
@@ -2066,6 +2071,11 @@ pub const App = struct {
                 .yank_change,
             );
             try map.add_one(
+                .{ .key = .{ .key = 'b' } },
+                null,
+                .yank_bookmark,
+            );
+            try map.add_one(
                 .{ .functional = .{ .key = .escape } },
                 null,
                 .go_back_a_mode,
@@ -2601,12 +2611,51 @@ pub const App = struct {
         return event;
     }
 
-    fn _yankFocused(self: *@This(), kind: enum { commit, change }) !void {
-        const change = self.renderer.log.focused_change;
-        try self.renderer.screen.term.copyToClipboard(switch (kind) {
-            .commit => change.hash[0..],
-            .change => change.id[0..],
+    fn _focusedBookmarkNames(self: *@This(), temp: std.mem.Allocator) ![]const u8 {
+        var cmd = utils_mod.Command.init(temp);
+        defer cmd.deinit();
+        _ = try cmd.add_args(&[_][]const u8{
+            "jj",
+            "bookmark",
+            "list",
+            "-r",
+            self.renderer.log.focused_change.hash[0..],
+            "-T",
+            "name ++ \" \"",
         });
+        const out = try cmd.exec_capture(temp, temp);
+        return std.mem.trim(u8, out, " \n\r\t");
+    }
+
+    fn _yankFocused(self: *@This(), kind: enum { commit, change, bookmark }, temp: std.mem.Allocator) !void {
+        const change = self.renderer.log.focused_change;
+
+        switch (kind) {
+            .commit, .change => {
+                const text = switch (kind) {
+                    .commit => change.hash[0..],
+                    .change => change.id[0..],
+                    else => unreachable,
+                };
+                try self.renderer.screen.term.copyToClipboard(text);
+                try self._toast(.success, try std.fmt.allocPrint(self.alloc, "Copied {s}: {s}", .{
+                    if (kind == .commit) "commit id" else "change id",
+                    text,
+                }));
+            },
+            .bookmark => {
+                const names = self._focusedBookmarkNames(temp) catch |e| {
+                    try self._toast(.{ .err = e }, try self.alloc.dupe(u8, "Could not list bookmarks"));
+                    return;
+                };
+                if (names.len == 0) {
+                    try self._toast(.info, try self.alloc.dupe(u8, "No bookmarks on focused commit"));
+                    return;
+                }
+                try self.renderer.screen.term.copyToClipboard(names);
+                try self._toast(.success, try std.fmt.allocPrint(self.alloc, "Copied bookmarks: {s}", .{names}));
+            },
+        }
     }
 
     fn _move_search(self: *@This(), next: bool, temp: std.mem.Allocator) !void {
@@ -3391,12 +3440,17 @@ pub const App = struct {
                     try self._send_event(.rerender);
                 },
                 .yank_commit => {
-                    try self._yankFocused(.commit);
+                    try self._yankFocused(.commit, temp);
                     self.state = .{ .log = .list };
                     try self._send_event(.rerender);
                 },
                 .yank_change => {
-                    try self._yankFocused(.change);
+                    try self._yankFocused(.change, temp);
+                    self.state = .{ .log = .list };
+                    try self._send_event(.rerender);
+                },
+                .yank_bookmark => {
+                    try self._yankFocused(.bookmark, temp);
                     self.state = .{ .log = .list };
                     try self._send_event(.rerender);
                 },

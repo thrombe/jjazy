@@ -303,6 +303,14 @@ pub const action_help = [_]struct {
         .help = "Start Search",
     },
     .{
+        .action = .search_next,
+        .help = "Next Search Match",
+    },
+    .{
+        .action = .search_prev,
+        .help = "Previous Search Match",
+    },
+    .{
         .action = .{ .end_search = .{ .reset = true } },
         .help = "End Search (reset input)",
     },
@@ -369,6 +377,10 @@ pub const State = union(enum(u8)) {
         diff_content,
         range_diff_content,
 
+        list_content_search,
+        diff_content_search,
+        range_diff_content_search,
+
         list_search,
         diff_search,
         range_diff_search,
@@ -382,14 +394,14 @@ pub const State = union(enum(u8)) {
         }
 
         pub fn is_diff(self: @This()) bool {
-            return self == .diff or self == .range_diff or self == .diff_search or self == .range_diff_search or self == .diff_content or self == .range_diff_content;
+            return self == .diff or self == .range_diff or self == .diff_search or self == .range_diff_search or self == .diff_content or self == .range_diff_content or self == .diff_content_search or self == .range_diff_content_search;
         }
 
         pub fn base_mode(self: @This()) components_mod.FileTreeSlate.FileList.Mode {
             return switch (self) {
-                .list, .list_search, .list_content => .list,
-                .diff, .diff_search, .diff_content => .diff,
-                .range_diff, .range_diff_search, .range_diff_content => .range_diff,
+                .list, .list_search, .list_content, .list_content_search => .list,
+                .diff, .diff_search, .diff_content, .diff_content_search => .diff,
+                .range_diff, .range_diff_search, .range_diff_content, .range_diff_content_search => .range_diff,
             };
         }
     },
@@ -520,6 +532,8 @@ pub const Action = union(enum) {
     file_tree_collapse: struct { collapse: bool },
     apply_jj_git_push_selected: struct { allow_new: bool },
     start_search,
+    search_next,
+    search_prev,
     switch_state_to_git_fetch_new,
     apply_jj_git_fetch_new,
     end_search: struct { reset: bool },
@@ -2029,6 +2043,35 @@ pub const App = struct {
                 .{ .file_tree = .diff_content },
                 .{ .file_tree = .range_diff_content },
             });
+            try map.add_many(
+                &[_]Key{
+                    .{ .key = .{ .key = 'n', .action = .press } },
+                    .{ .key = .{ .key = 'n', .action = .repeat } },
+                },
+                null,
+                .search_next,
+            );
+            try map.add_many(
+                &[_]Key{
+                    .{ .key = .{ .key = 'N', .action = .press, .mod = .{ .shift = true } } },
+                    .{ .key = .{ .key = 'N', .action = .repeat, .mod = .{ .shift = true } } },
+                    .{ .key = .{ .key = 'N', .action = .press } },
+                    .{ .key = .{ .key = 'N', .action = .repeat } },
+                },
+                null,
+                .search_prev,
+            );
+        }
+        {
+            defer map.reset();
+            try map.for_states(&[_]State{
+                .{ .file_tree = .list },
+                .{ .file_tree = .diff },
+                .{ .file_tree = .range_diff },
+                .{ .file_tree = .list_content },
+                .{ .file_tree = .diff_content },
+                .{ .file_tree = .range_diff_content },
+            });
             try map.add_one(
                 .{ .key = .{ .key = 'o' } },
                 null,
@@ -2184,6 +2227,9 @@ pub const App = struct {
                 .{ .file_tree = .list_search },
                 .{ .file_tree = .diff_search },
                 .{ .file_tree = .range_diff_search },
+                .{ .file_tree = .list_content_search },
+                .{ .file_tree = .diff_content_search },
+                .{ .file_tree = .range_diff_content_search },
             });
             try map.add_one(
                 .{ .functional = .{ .key = .escape } },
@@ -2279,6 +2325,9 @@ pub const App = struct {
                 .{ .file_tree = .list },
                 .{ .file_tree = .diff },
                 .{ .file_tree = .range_diff },
+                .{ .file_tree = .list_content },
+                .{ .file_tree = .diff_content },
+                .{ .file_tree = .range_diff_content },
             });
             try map.add_one(
                 .{ .key = .{ .key = '/', .mod = .{} } },
@@ -2443,6 +2492,42 @@ pub const App = struct {
         return event;
     }
 
+    fn _move_search(self: *@This(), next: bool, temp: std.mem.Allocator) !void {
+        switch (self.state) {
+            .file_tree => |state| switch (state) {
+                .list, .diff, .range_diff => {
+                    const list = self.renderer.file_tree.cache.get(self.get_change_range(), .touch) orelse return;
+                    const is_diff = self.state.is_file_tree_diff();
+                    const only_changed = if (list.mode.is_diff()) list.only_changed else false;
+                    try self.renderer.file_tree.search_move(list, next, self.renderer.text_input.text.items, !is_diff, only_changed, temp);
+                    try self._send_event(.file_show_scroll_update);
+                    try self._send_event(.rerender);
+                },
+                .list_content, .diff_content, .range_diff_content => {
+                    const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch) orelse return;
+                    const focused_file = tree.get_focused_file() orelse return;
+                    const res = self.get_file_tree_show_context(self.file_tree_from, if (tree.focused_node) |node| node.status else null);
+
+                    const key = components_mod.FileShowSlate.Key{
+                        .to = self.renderer.log.focused_change.hash,
+                        .from = res.from_hash,
+                        .path = focused_file,
+                        .context = res.context,
+                    };
+                    const cfile = self.renderer.file_show.filecache.get(key, .touch) orelse return;
+
+                    const is_diff_view = self.state.is_file_tree_diff();
+                    const content = if (is_diff_view and cfile.diff != null) cfile.diff.? else cfile.content orelse return;
+
+                    try self.renderer.file_show.move_search(cfile, content, self.renderer.text_input.text.items, next, &self.renderer.screen.unicode_width_table);
+                    try self._send_event(.rerender);
+                },
+                else => {},
+            },
+            else => {},
+        }
+    }
+
     fn _handle_event(self: *@This(), event: Event) !void {
         const temp = self.arena.allocator();
 
@@ -2454,6 +2539,7 @@ pub const App = struct {
             bookmarks_enabled: bool = false,
             bookmark_search_enabled: bool = false,
             file_tree_search_enabled: bool = false,
+            file_content_search_enabled: bool = false,
         } = switch (self.state) {
             .new, .squash, .abandon => .{
                 .colored_gutter_cursor = true,
@@ -2517,6 +2603,10 @@ pub const App = struct {
                 .list, .diff, .range_diff, .list_content, .diff_content, .range_diff_content => .{},
                 .list_search, .diff_search, .range_diff_search => .{
                     .file_tree_search_enabled = true,
+                    .input_text = true,
+                },
+                .list_content_search, .diff_content_search, .range_diff_content_search => .{
+                    .file_content_search_enabled = true,
                     .input_text = true,
                 },
             },
@@ -2851,6 +2941,18 @@ pub const App = struct {
                                 self.state = .{ .file_tree = .range_diff_search };
                                 return;
                             },
+                            .list_content => {
+                                self.state = .{ .file_tree = .list_content_search };
+                                return;
+                            },
+                            .diff_content => {
+                                self.state = .{ .file_tree = .diff_content_search };
+                                return;
+                            },
+                            .range_diff_content => {
+                                self.state = .{ .file_tree = .range_diff_content_search };
+                                return;
+                            },
                             else => {},
                         },
                         else => {},
@@ -2888,6 +2990,21 @@ pub const App = struct {
                             else => {},
                         },
                         .file_tree => |s| switch (s) {
+                            .list_content_search => {
+                                self.state = .{ .file_tree = .list_content };
+                                if (v.reset) self.renderer.text_input.reset();
+                                return;
+                            },
+                            .diff_content_search => {
+                                self.state = .{ .file_tree = .diff_content };
+                                if (v.reset) self.renderer.text_input.reset();
+                                return;
+                            },
+                            .range_diff_content_search => {
+                                self.state = .{ .file_tree = .range_diff_content };
+                                if (v.reset) self.renderer.text_input.reset();
+                                return;
+                            },
                             .list_search, .diff_search, .range_diff_search => {
                                 self.state = .{ .file_tree = .from(self.state.file_tree.base_mode()) };
 
@@ -2897,6 +3014,9 @@ pub const App = struct {
                                         for (list.search_expanded_nodes.items) |node| {
                                             node.collapsed = true;
                                         }
+                                        list.search_hash = 0;
+                                        list.search_matches.clearRetainingCapacity();
+                                        list.search_current = 0;
                                     }
                                     list.initial_y = null;
                                     list.search_expanded_nodes.clearRetainingCapacity();
@@ -2905,7 +3025,6 @@ pub const App = struct {
                                     const only_changed = if (list.mode.is_diff()) list.only_changed else false;
                                     try list.update_focused_node(!is_diff, only_changed);
                                 }
-                                self.renderer.text_input.reset();
                                 try self._send_event(.file_show_scroll_update);
                                 return;
                             },
@@ -3069,6 +3188,8 @@ pub const App = struct {
                         }
                     },
                 },
+                .search_next => try self._move_search(true, temp),
+                .search_prev => try self._move_search(false, temp),
                 .resize_master => |dir| switch (dir) {
                     .left => self.renderer.x_split -= 0.05,
                     .right => self.renderer.x_split += 0.05,
@@ -3709,6 +3830,7 @@ pub const App = struct {
                             else => return,
                         },
                     };
+                    self.renderer.text_input.reset();
                 },
                 .focus_file_tree_list => {
                     self.state = .{
@@ -3719,6 +3841,7 @@ pub const App = struct {
                             else => return,
                         },
                     };
+                    self.renderer.text_input.reset();
                 },
                 .file_tree_collapse => |v| {
                     const list = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;

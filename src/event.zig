@@ -2293,12 +2293,18 @@ pub const App = struct {
             null,
             .switch_state_to_bookmarks_view,
         );
-        try map.add_one_for_state(
-            .{ .log = .list },
-            .{ .key = .{ .key = 'L', .mod = .{ .shift = true } } },
-            null,
-            .switch_state_to_file_tree,
-        );
+        {
+            defer map.reset();
+            try map.for_state(.{ .log = .list });
+            try map.add_many(
+                &[_]Key{
+                    .{ .key = .{ .key = 'L', .mod = .{ .shift = true } } },
+                    .{ .key = .{ .key = 'L' } },
+                },
+                null,
+                .switch_state_to_file_tree,
+            );
+        }
         {
             defer map.reset();
             try map.for_states(&[_]State{
@@ -2917,7 +2923,11 @@ pub const App = struct {
             try map.add_one(.{ .key = .{ .key = 'g' } }, null, .workspace_goto_commit);
             try map.add_one(.{ .key = .{ .key = 'y' } }, null, .workspace_copy_path);
             try map.add_one(.{ .key = .{ .key = 'u' } }, null, .workspace_update_stale);
-            try map.add_one(.{ .key = .{ .key = 'C', .mod = .{ .shift = true } } }, null, .workspace_config_root_start);
+            try map.add_one(
+                .{ .key = .{ .key = 'c' } },
+                null,
+                .workspace_config_root_start,
+            );
             try map.add_one(.{ .functional = .{ .key = .escape } }, null, .workspace_cancel);
         }
         {

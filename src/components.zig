@@ -1102,7 +1102,11 @@ const BookmarkSlate = struct {
             if (show.targets) {
                 if (include.expand_conflicts and row.conflict) {
                     try surface.draw_buf(" ");
-                    try surface.apply_style(.{ .foreground_color = .from_theme(.errors) });
+                    try surface.apply_style(.{ .foreground_color = .from_theme(switch (row.side) {
+                        .added => .success,
+                        .removed => .errors,
+                        .normal => .info,
+                    }) });
                     try surface.draw_buf(switch (row.side) {
                         .added => "+",
                         .removed => "-",
@@ -1114,14 +1118,14 @@ const BookmarkSlate = struct {
                     // Collapsed conflicts: name + marker only; sides carry commits in goto.
                     if (include.expand_conflicts or !row.conflict) {
                         try surface.draw_buf(" ");
-                        try surface.apply_style(.{ .foreground_color = .from_theme(.default_foreground) });
+                        try surface.apply_style(.{ .foreground_color = .from_theme(.alt_info) });
                         try surface.draw_buf(commit_id[0..@min(commit_id.len, 8)]);
                         try surface.apply_style(.reset);
                     }
                 }
                 if (row.description.len > 0 and (include.expand_conflicts or !row.conflict)) {
                     try surface.draw_buf(" ");
-                    try surface.apply_style(.{ .foreground_color = .from_theme(.default_foreground) });
+                    try surface.apply_style(.{ .foreground_color = .from_theme(.dim_text) });
                     try surface.draw_buf(row.description);
                     try surface.apply_style(.reset);
                 }

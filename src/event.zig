@@ -653,7 +653,7 @@ pub const Action = union(enum) {
     fancy_terminal_features_that_break_gdb: enum { enable, disable },
     trigger_breakpoint,
     refresh_master_content,
-    scroll: struct { target: enum { log, diff, bookmarks }, dir: enum { up, down }, pan: bool = false },
+    scroll: struct { target: enum { log, diff, bookmarks }, dir: enum { up, down }, pan: bool = false, half_page: bool = false },
     resize_master: enum { left, right },
     change_diff_context: struct { off: enum { reset, increase, decrease } },
     go_back_a_mode,
@@ -2320,6 +2320,27 @@ pub const App = struct {
         {
             defer map.reset();
             try map.for_states(&[_]State{
+                .{ .log = .diff },
+                .{ .oplog = .diff },
+                .{ .evolog = .diff },
+                .{ .file_tree = .list_content },
+                .{ .file_tree = .diff_content },
+                .{ .file_tree = .range_diff_content },
+            });
+            try map.add_one(
+                .{ .functional = .{ .key = .page_up } },
+                null,
+                .{ .scroll = .{ .target = .diff, .dir = .up, .half_page = true } },
+            );
+            try map.add_one(
+                .{ .functional = .{ .key = .page_down } },
+                null,
+                .{ .scroll = .{ .target = .diff, .dir = .down, .half_page = true } },
+            );
+        }
+        {
+            defer map.reset();
+            try map.for_states(&[_]State{
                 .{ .log = .list },
                 .{ .log = .diff },
                 .{ .oplog = .list },
@@ -3777,12 +3798,20 @@ pub const App = struct {
                             }
                         },
                         .diff => {
+                            const amount = struct {
+                                fn get(half_page: bool, viewport: i32) i32 {
+                                    if (!half_page) return 10;
+                                    return @max(1, @divTrunc(viewport, 2));
+                                }
+                            }.get;
+
                             switch (self.state) {
                                 .oplog => {
                                     if (self.renderer.opshow.get(self.renderer.oplog.focused_op.hash, .touch)) |opshow| {
+                                        const step = amount(target.half_page, opshow.search.viewport_height);
                                         switch (target.dir) {
-                                            .up => opshow.y -= 10,
-                                            .down => opshow.y += 10,
+                                            .up => opshow.y -= step,
+                                            .down => opshow.y += step,
                                         }
                                     }
                                 },
@@ -3799,26 +3828,29 @@ pub const App = struct {
                                             .whitespace = self.whitespace_mode,
                                         };
                                         if (self.renderer.file_show.filecache.get(key_lookup, .touch)) |cfile| {
+                                            const step = amount(target.half_page, cfile.search.viewport_height);
                                             switch (target.dir) {
-                                                .up => cfile.y -= 10,
-                                                .down => cfile.y += 10,
+                                                .up => cfile.y -= step,
+                                                .down => cfile.y += step,
                                             }
                                         }
                                     }
                                 },
                                 .evolog => {
                                     if (self.renderer.diff.get(self.renderer.evolog.focused_change.hash, .touch)) |diff| {
+                                        const step = amount(target.half_page, diff.search.viewport_height);
                                         switch (target.dir) {
-                                            .up => diff.y -= 10,
-                                            .down => diff.y += 10,
+                                            .up => diff.y -= step,
+                                            .down => diff.y += step,
                                         }
                                     }
                                 },
                                 else => {
                                     if (self.renderer.diff.get(self.renderer.log.focused_change.hash, .touch)) |diff| {
+                                        const step = amount(target.half_page, diff.search.viewport_height);
                                         switch (target.dir) {
-                                            .up => diff.y -= 10,
-                                            .down => diff.y += 10,
+                                            .up => diff.y -= step,
+                                            .down => diff.y += step,
                                         }
                                     }
                                 },

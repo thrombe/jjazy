@@ -2320,9 +2320,15 @@ pub const App = struct {
         {
             defer map.reset();
             try map.for_states(&[_]State{
+                .{ .log = .list },
                 .{ .log = .diff },
+                .{ .oplog = .list },
                 .{ .oplog = .diff },
+                .{ .evolog = .list },
                 .{ .evolog = .diff },
+                .{ .file_tree = .list },
+                .{ .file_tree = .diff },
+                .{ .file_tree = .range_diff },
                 .{ .file_tree = .list_content },
                 .{ .file_tree = .diff_content },
                 .{ .file_tree = .range_diff_content },

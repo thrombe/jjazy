@@ -5143,6 +5143,7 @@ pub const App = struct {
                             self.state = .{ .log = .list };
                             self.renderer.text_input.reset();
                             try self.jj_request(.{ .log = .{ .n = self.renderer.log.limit } });
+                            try self.jj_request(.workspace_list);
                         },
                         .err => |buf| try self._toast(.{ .err = error.WorkspaceCommandFailed }, buf.buf),
                         else => unreachable,

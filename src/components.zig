@@ -1919,6 +1919,7 @@ pub const FileTreeSlate = struct {
 
         y: i32 = 0,
         skip_y: i32 = 0,
+        status_y: i32 = 0,
         focused_node: ?*FileTree.Node = null,
         change_status: jj_mod.Formatted = .{},
         files: jj_mod.Formatted = .{},
@@ -2231,6 +2232,10 @@ pub const FileTreeSlate = struct {
         _ = try gutter.split_y(status_draw_height, .gap, .bottom);
         var status = try surface.split_y(status_draw_height, .gap, .bottom);
 
+        const max_status_y = @max(0, cast(i32, tree.change_status.height) - status_draw_height);
+        tree.status_y = std.math.clamp(tree.status_y, 0, max_status_y);
+        status.y_scroll = tree.status_y;
+        renderer._register_mouse_region(.file_tree_status, &status);
         try status.draw_buf(tree.change_status.buf);
 
         it.reset();

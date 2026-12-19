@@ -620,6 +620,7 @@ pub const State = union(enum(u8)) {
 pub const MouseRegionKind = enum {
     none,
     status,
+    file_tree_status,
     bookmarks,
     diff,
 };
@@ -653,7 +654,7 @@ pub const Action = union(enum) {
     fancy_terminal_features_that_break_gdb: enum { enable, disable },
     trigger_breakpoint,
     refresh_master_content,
-    scroll: struct { target: enum { log, diff, bookmarks }, dir: enum { up, down }, pan: bool = false, half_page: bool = false },
+    scroll: struct { target: enum { log, diff, file_tree_status, bookmarks }, dir: enum { up, down }, pan: bool = false, half_page: bool = false },
     resize_master: enum { left, right },
     change_diff_context: struct { off: enum { reset, increase, decrease } },
     go_back_a_mode,
@@ -2343,6 +2344,22 @@ pub const App = struct {
                 null,
                 .{ .scroll = .{ .target = .diff, .dir = .down, .half_page = true } },
             );
+            try map.add_many(
+                &[_]Key{
+                    .{ .mouse = .{ .pos = .{}, .key = .scroll_up, .action = .press } },
+                    .{ .mouse = .{ .pos = .{}, .key = .scroll_up, .action = .repeat } },
+                },
+                .file_tree_status,
+                .{ .scroll = .{ .target = .file_tree_status, .dir = .up } },
+            );
+            try map.add_many(
+                &[_]Key{
+                    .{ .mouse = .{ .pos = .{}, .key = .scroll_down, .action = .press } },
+                    .{ .mouse = .{ .pos = .{}, .key = .scroll_down, .action = .repeat } },
+                },
+                .file_tree_status,
+                .{ .scroll = .{ .target = .file_tree_status, .dir = .down } },
+            );
         }
         {
             defer map.reset();
@@ -3900,6 +3917,15 @@ pub const App = struct {
                                 }
                             },
                         }
+                    },
+                    .file_tree_status => {
+                        const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch) orelse return;
+                        switch (target.dir) {
+                            .up => tree.status_y -= 1,
+                            .down => tree.status_y += 1,
+                        }
+                        tree.status_y = @max(0, tree.status_y);
+                        try self._send_event(.rerender);
                     },
                     .bookmarks => {
                         switch (target.dir) {

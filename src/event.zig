@@ -1217,6 +1217,45 @@ pub const JujutsuServer = struct {
                     try self.events.send(.{ .jj = .{ .req = request.req, .res = .{ .ok = .from(res) } } });
                 },
                 .switch_workspace => |root| {
+                    // Don't switch into a workspace we can't even read. This
+                    // catches stale working copies before they break the UI.
+                    {
+                        var check = utils_mod.Command.init(temp);
+                        defer check.deinit();
+                        check.cwd = root;
+                        _ = try check.add_args(&[_][]const u8{
+                            "jj",
+                            "--no-pager",
+                            "--color",
+                            "never",
+                            "log",
+                            "-r",
+                            "@",
+                            "--limit",
+                            "1",
+                            "--no-graph",
+                            "-T",
+                            "commit_id",
+                        });
+                        const checked = check.exec_status(temp) catch |e| {
+                            try self.events.send(.{ .toast = .{
+                                .mode = .{ .err = e },
+                                .msg = try self.alloc.dupe(u8, "Could not check workspace"),
+                            } });
+                            try self.events.send(.{ .workspace_switched = false });
+                            continue;
+                        };
+                        if (checked.errored) {
+                            const first_line = std.mem.sliceTo(checked.err, '\n');
+                            try self.events.send(.{ .toast = .{
+                                .mode = .{ .err = error.WorkspaceUnavailable },
+                                .msg = try self.alloc.dupe(u8, if (first_line.len > 0) first_line else "Workspace is unavailable"),
+                            } });
+                            try self.events.send(.{ .workspace_switched = false });
+                            continue;
+                        }
+                    }
+
                     std.process.changeCurDir(root) catch |e| {
                         try self.events.send(.{ .toast = .{
                             .mode = .{ .err = e },
@@ -1225,6 +1264,7 @@ pub const JujutsuServer = struct {
                         try self.events.send(.{ .workspace_switched = false });
                         continue;
                     };
+
                     try self.events.send(.{ .workspace_switched = true });
                 },
                 .command => |*payload| {

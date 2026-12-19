@@ -2341,6 +2341,50 @@ pub const App = struct {
         {
             defer map.reset();
             try map.for_states(&[_]State{
+                .{ .log = .diff },
+                .{ .oplog = .diff },
+                .{ .evolog = .diff },
+            });
+            try map.add_many(
+                &[_]Key{
+                    .{ .key = .{ .key = 'j', .action = .press } },
+                    .{ .key = .{ .key = 'j', .action = .repeat } },
+                },
+                null,
+                .{ .scroll = .{ .target = .diff, .dir = .down } },
+            );
+            try map.add_many(
+                &[_]Key{
+                    .{ .key = .{ .key = 'k', .action = .press } },
+                    .{ .key = .{ .key = 'k', .action = .repeat } },
+                },
+                null,
+                .{ .scroll = .{ .target = .diff, .dir = .up } },
+            );
+            try map.add_many(
+                &[_]Key{
+                    .{ .key = .{ .key = 'J', .action = .press, .mod = .{} } },
+                    .{ .key = .{ .key = 'J', .action = .repeat, .mod = .{} } },
+                    .{ .key = .{ .key = 'J', .action = .press, .mod = .{ .shift = true } } },
+                    .{ .key = .{ .key = 'J', .action = .repeat, .mod = .{ .shift = true } } },
+                },
+                null,
+                .{ .scroll = .{ .target = .diff, .dir = .down } },
+            );
+            try map.add_many(
+                &[_]Key{
+                    .{ .key = .{ .key = 'K', .action = .press } },
+                    .{ .key = .{ .key = 'K', .action = .repeat } },
+                    .{ .key = .{ .key = 'K', .action = .press, .mod = .{ .shift = true } } },
+                    .{ .key = .{ .key = 'K', .action = .repeat, .mod = .{ .shift = true } } },
+                },
+                null,
+                .{ .scroll = .{ .target = .diff, .dir = .up } },
+            );
+        }
+        {
+            defer map.reset();
+            try map.for_states(&[_]State{
                 .{ .log = .list },
                 .{ .log = .diff },
                 .{ .oplog = .list },
@@ -3725,144 +3769,138 @@ pub const App = struct {
                     }
                     try self._send_event(.rerender);
                 },
-                .scroll => |scroll| {
-                    var target = scroll;
-                    if (self.state.is_diff_focused() and target.target == .log) {
-                        target.target = .diff;
-                    }
-                    switch (target.target) {
-                        .log => {
-                            if (target.pan) {
-                                switch (self.state) {
-                                    .oplog => {
-                                        switch (target.dir) {
-                                            .up => self.renderer.oplog.skip_y = @max(0, self.renderer.oplog.skip_y - 1),
-                                            .down => self.renderer.oplog.skip_y += 1,
-                                        }
-                                    },
-                                    .evolog => {
-                                        switch (target.dir) {
-                                            .up => self.renderer.evolog.skip_y = @max(0, self.renderer.evolog.skip_y - 1),
-                                            .down => self.renderer.evolog.skip_y += 1,
-                                        }
-                                    },
-                                    .file_tree => |_| {
-                                        const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;
-                                        switch (target.dir) {
-                                            .up => tree.skip_y = @max(0, tree.skip_y - 1),
-                                            .down => tree.skip_y += 1,
-                                        }
-                                    },
-                                    else => {
-                                        switch (target.dir) {
-                                            .up => self.renderer.log.skip_y = @max(0, self.renderer.log.skip_y - 1),
-                                            .down => self.renderer.log.skip_y += 1,
-                                        }
-                                    },
-                                }
-                            } else {
-                                switch (self.state) {
-                                    .oplog => {
-                                        switch (target.dir) {
-                                            .up => self.renderer.oplog.y -= 1,
-                                            .down => self.renderer.oplog.y += 1,
-                                        }
-                                        try self._send_event(.op_update);
-                                    },
-                                    .evolog => {
-                                        switch (target.dir) {
-                                            .up => self.renderer.evolog.y -= 1,
-                                            .down => self.renderer.evolog.y += 1,
-                                        }
-                                        try self._send_event(.scroll_update);
-                                    },
-                                    .file_tree => |_| {
-                                        const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;
-                                        switch (target.dir) {
-                                            .up => tree.y -= 1,
-                                            .down => tree.y += 1,
-                                        }
-                                        const is_diff = self.state.is_file_tree_diff();
-                                        const only_changed = if (self.renderer.file_tree.cache.get(self.get_change_range(), .touch)) |list| list.only_changed else false;
-                                        try tree.update_focused_node(!is_diff, only_changed and is_diff);
-                                        try self._send_event(.file_show_scroll_update);
-                                    },
-                                    else => {
-                                        switch (target.dir) {
-                                            .up => self.renderer.log.y -= 1,
-                                            .down => self.renderer.log.y += 1,
-                                        }
-                                        try self._send_event(.scroll_update);
-                                    },
-                                }
-                            }
-                        },
-                        .diff => {
-                            const amount = struct {
-                                fn get(half_page: bool, viewport: i32) i32 {
-                                    if (!half_page) return 10;
-                                    return @max(1, @divTrunc(viewport, 2));
-                                }
-                            }.get;
-
+                .scroll => |target| switch (target.target) {
+                    .log => {
+                        if (target.pan) {
                             switch (self.state) {
                                 .oplog => {
-                                    if (self.renderer.opshow.get(self.renderer.oplog.focused_op.hash, .touch)) |opshow| {
-                                        const step = amount(target.half_page, opshow.search.viewport_height);
-                                        switch (target.dir) {
-                                            .up => opshow.y -= step,
-                                            .down => opshow.y += step,
-                                        }
+                                    switch (target.dir) {
+                                        .up => self.renderer.oplog.skip_y = @max(0, self.renderer.oplog.skip_y - 1),
+                                        .down => self.renderer.oplog.skip_y += 1,
+                                    }
+                                },
+                                .evolog => {
+                                    switch (target.dir) {
+                                        .up => self.renderer.evolog.skip_y = @max(0, self.renderer.evolog.skip_y - 1),
+                                        .down => self.renderer.evolog.skip_y += 1,
                                     }
                                 },
                                 .file_tree => |_| {
                                     const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;
-                                    if (tree.get_focused_file()) |focused_file| {
-                                        const res = self.get_file_tree_show_context(self.file_tree_from, if (tree.focused_node) |node| node.status else null);
-
-                                        const key_lookup = components_mod.FileShowSlate.Key{
-                                            .to = self.renderer.log.focused_change.hash,
-                                            .from = res.from_hash,
-                                            .path = focused_file,
-                                            .context = res.context,
-                                            .whitespace = self.whitespace_mode,
-                                        };
-                                        if (self.renderer.file_show.filecache.get(key_lookup, .touch)) |cfile| {
-                                            const step = amount(target.half_page, cfile.search.viewport_height);
-                                            switch (target.dir) {
-                                                .up => cfile.y -= step,
-                                                .down => cfile.y += step,
-                                            }
-                                        }
-                                    }
-                                },
-                                .evolog => {
-                                    if (self.renderer.diff.get(self.renderer.evolog.focused_change.hash, .touch)) |diff| {
-                                        const step = amount(target.half_page, diff.search.viewport_height);
-                                        switch (target.dir) {
-                                            .up => diff.y -= step,
-                                            .down => diff.y += step,
-                                        }
+                                    switch (target.dir) {
+                                        .up => tree.skip_y = @max(0, tree.skip_y - 1),
+                                        .down => tree.skip_y += 1,
                                     }
                                 },
                                 else => {
-                                    if (self.renderer.diff.get(self.renderer.log.focused_change.hash, .touch)) |diff| {
-                                        const step = amount(target.half_page, diff.search.viewport_height);
-                                        switch (target.dir) {
-                                            .up => diff.y -= step,
-                                            .down => diff.y += step,
-                                        }
+                                    switch (target.dir) {
+                                        .up => self.renderer.log.skip_y = @max(0, self.renderer.log.skip_y - 1),
+                                        .down => self.renderer.log.skip_y += 1,
                                     }
                                 },
                             }
-                        },
-                        .bookmarks => {
-                            switch (target.dir) {
-                                .up => self.renderer.bookmarks.y -= 1,
-                                .down => self.renderer.bookmarks.y += 1,
+                        } else {
+                            switch (self.state) {
+                                .oplog => {
+                                    switch (target.dir) {
+                                        .up => self.renderer.oplog.y -= 1,
+                                        .down => self.renderer.oplog.y += 1,
+                                    }
+                                    try self._send_event(.op_update);
+                                },
+                                .evolog => {
+                                    switch (target.dir) {
+                                        .up => self.renderer.evolog.y -= 1,
+                                        .down => self.renderer.evolog.y += 1,
+                                    }
+                                    try self._send_event(.scroll_update);
+                                },
+                                .file_tree => |_| {
+                                    const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;
+                                    switch (target.dir) {
+                                        .up => tree.y -= 1,
+                                        .down => tree.y += 1,
+                                    }
+                                    const is_diff = self.state.is_file_tree_diff();
+                                    const only_changed = if (self.renderer.file_tree.cache.get(self.get_change_range(), .touch)) |list| list.only_changed else false;
+                                    try tree.update_focused_node(!is_diff, only_changed and is_diff);
+                                    try self._send_event(.file_show_scroll_update);
+                                },
+                                else => {
+                                    switch (target.dir) {
+                                        .up => self.renderer.log.y -= 1,
+                                        .down => self.renderer.log.y += 1,
+                                    }
+                                    try self._send_event(.scroll_update);
+                                },
                             }
-                        },
-                    }
+                        }
+                    },
+                    .diff => {
+                        const amount = struct {
+                            fn get(half_page: bool, viewport: i32) i32 {
+                                if (!half_page) return 10;
+                                return @max(1, @divTrunc(viewport, 2));
+                            }
+                        }.get;
+
+                        switch (self.state) {
+                            .oplog => {
+                                if (self.renderer.opshow.get(self.renderer.oplog.focused_op.hash, .touch)) |opshow| {
+                                    const step = amount(target.half_page, opshow.search.viewport_height);
+                                    switch (target.dir) {
+                                        .up => opshow.y -= step,
+                                        .down => opshow.y += step,
+                                    }
+                                }
+                            },
+                            .file_tree => |_| {
+                                const tree = self.renderer.file_tree.cache.get(self.get_change_range(), .touch).?;
+                                if (tree.get_focused_file()) |focused_file| {
+                                    const res = self.get_file_tree_show_context(self.file_tree_from, if (tree.focused_node) |node| node.status else null);
+
+                                    const key_lookup = components_mod.FileShowSlate.Key{
+                                        .to = self.renderer.log.focused_change.hash,
+                                        .from = res.from_hash,
+                                        .path = focused_file,
+                                        .context = res.context,
+                                        .whitespace = self.whitespace_mode,
+                                    };
+                                    if (self.renderer.file_show.filecache.get(key_lookup, .touch)) |cfile| {
+                                        const step = amount(target.half_page, cfile.search.viewport_height);
+                                        switch (target.dir) {
+                                            .up => cfile.y -= step,
+                                            .down => cfile.y += step,
+                                        }
+                                    }
+                                }
+                            },
+                            .evolog => {
+                                if (self.renderer.diff.get(self.renderer.evolog.focused_change.hash, .touch)) |diff| {
+                                    const step = amount(target.half_page, diff.search.viewport_height);
+                                    switch (target.dir) {
+                                        .up => diff.y -= step,
+                                        .down => diff.y += step,
+                                    }
+                                }
+                            },
+                            else => {
+                                if (self.renderer.diff.get(self.renderer.log.focused_change.hash, .touch)) |diff| {
+                                    const step = amount(target.half_page, diff.search.viewport_height);
+                                    switch (target.dir) {
+                                        .up => diff.y -= step,
+                                        .down => diff.y += step,
+                                    }
+                                }
+                            },
+                        }
+                    },
+                    .bookmarks => {
+                        switch (target.dir) {
+                            .up => self.renderer.bookmarks.y -= 1,
+                            .down => self.renderer.bookmarks.y += 1,
+                        }
+                    },
                 },
                 .search_next => try self._move_search(true, temp),
                 .search_prev => try self._move_search(false, temp),

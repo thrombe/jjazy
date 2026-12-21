@@ -33,7 +33,7 @@ pub fn main() !void {
     }
 
     try utils_mod.FileLogger.logger.init(.{
-        .path = log_path.?,
+        .path = log_path,
         .allow_fail = true,
         .console_logs = false,
     });

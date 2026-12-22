@@ -292,12 +292,8 @@ pub const action_help = [_]struct {
         .help = "Apply git fetch new",
     },
     .{
-        .action = .{ .apply_jj_git_push_selected = .{ .allow_new = false } },
+        .action = .apply_jj_git_push_selected,
         .help = "Git push selected bookmark",
-    },
-    .{
-        .action = .{ .apply_jj_git_push_selected = .{ .allow_new = true } },
-        .help = "Git push selected bookmark (allow new)",
     },
     .{
         .action = .start_search,
@@ -696,7 +692,7 @@ pub const Action = union(enum) {
     switch_state_to_git_fetch,
     switch_state_to_git_push,
     file_tree_collapse: struct { collapse: bool },
-    apply_jj_git_push_selected: struct { allow_new: bool },
+    apply_jj_git_push_selected,
     start_search,
     search_next,
     search_prev,
@@ -762,7 +758,7 @@ pub const JujutsuServer = struct {
             whitespace: WhitespaceMode = .none,
         },
         git_fetch: struct { branch: ?[]const u8, remote: ?[]const u8 },
-        git_push: struct { branch: ?[]const u8, remote: ?[]const u8, allow_new: bool },
+        git_push: struct { branch: ?[]const u8, remote: ?[]const u8 },
         workspace_list,
         workspace_add: struct { path: []const u8, name: ?[]const u8 = null, revision: ?[]const u8 = null },
         workspace_forget: []const u8,
@@ -1139,9 +1135,7 @@ pub const JujutsuServer = struct {
                     if (v.branch) |branch| {
                         _ = try cmd.add_args(&[_][]const u8{ "--bookmark", branch });
                     }
-                    if (v.allow_new) {
-                        _ = try cmd.arg("--allow-new");
-                    } else if (v.remote) |remote| {
+                    if (v.remote) |remote| {
                         _ = try cmd.add_args(&[_][]const u8{ "--remote", remote });
                     }
                     const res = cmd.exec_capture(self.alloc, temp) catch |e| {
@@ -2928,7 +2922,7 @@ pub const App = struct {
             .{ .git = .push },
             .{ .functional = .{ .key = .enter } },
             null,
-            .{ .apply_jj_git_push_selected = .{ .allow_new = false } },
+            .apply_jj_git_push_selected,
         );
         try map.add_one_for_state(
             .{ .git = .fetch_new },
@@ -2942,20 +2936,6 @@ pub const App = struct {
             null,
             .{ .end_search = .{ .reset = true } },
         );
-        {
-            defer map.reset();
-            try map.for_state(.{ .git = .push });
-
-            // OOF: zellij enter + shift is broken :/
-            try map.add_many(
-                &[_]Key{
-                    .{ .functional = .{ .key = .enter, .mod = .{ .shift = true } } },
-                    .{ .functional = .{ .key = .enter, .mod = .{ .ctrl = true } } },
-                },
-                null,
-                .{ .apply_jj_git_push_selected = .{ .allow_new = true } },
-            );
-        }
         try map.add_one_for_state(
             .{ .git = .fetch },
             .{ .key = .{ .key = 'n' } },
@@ -4815,7 +4795,7 @@ pub const App = struct {
 
                     try self.jj_toasted_request(req, "Fetching from remote...");
                 },
-                .apply_jj_git_push_selected => |v| {
+                .apply_jj_git_push_selected => {
                     defer self.state = .{ .log = .list };
                     const row = self.renderer.bookmarks.selected orelse return;
                     if (row.conflict) {
@@ -4827,13 +4807,10 @@ pub const App = struct {
                         .git_push = .{
                             .branch = null,
                             .remote = null,
-                            .allow_new = false,
                         },
                     };
                     req.git_push.branch = row.name;
-                    if (v.allow_new) {
-                        req.git_push.allow_new = true;
-                    } else if (row.remote) |remote| {
+                    if (row.remote) |remote| {
                         req.git_push.remote = remote;
                     }
                     try self.jj_toasted_request(req, "Pushing to remote...");

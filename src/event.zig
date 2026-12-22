@@ -3141,15 +3141,28 @@ pub const App = struct {
         defer cmd.deinit();
         _ = try cmd.add_args(&[_][]const u8{
             "jj",
-            "bookmark",
-            "list",
+            "--color",
+            "never",
+            "log",
+            "--no-graph",
             "-r",
             self.renderer.log.focused_change.hash[0..],
             "-T",
-            "name ++ \" \"",
+            "local_bookmarks.map(|b| b.name()).join(\"\\n\") ++ \"\\n\" ++ remote_bookmarks.map(|b| b.name()).join(\"\\n\")",
         });
         const out = try cmd.exec_capture(temp, temp);
-        return std.mem.trim(u8, out, " \n\r\t");
+
+        var seen = std.StringHashMap(void).init(temp);
+        var names = std.ArrayList(u8).init(temp);
+        var it = std.mem.tokenizeAny(u8, out, "\n\r");
+        while (it.next()) |raw_name| {
+            const name = std.mem.trim(u8, raw_name, " \t");
+            if (name.len == 0 or seen.contains(name)) continue;
+            try seen.put(name, {});
+            if (names.items.len > 0) try names.append(' ');
+            try names.appendSlice(name);
+        }
+        return names.items;
     }
 
     fn _yankFocused(self: *@This(), kind: enum { commit, change, bookmark }, temp: std.mem.Allocator) !void {

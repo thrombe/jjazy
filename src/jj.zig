@@ -49,7 +49,8 @@ pub const Schema = struct {
     pub const BookmarkTargetSide = enum { normal, added, removed };
 
     pub const BookmarkTarget = struct {
-        commit_id: []const u8,
+        // null when a conflicted bookmark has an absent added/removed side
+        commit_id: ?[]const u8 = null,
         description: []const u8 = "",
         side: BookmarkTargetSide,
     };
@@ -254,15 +255,21 @@ pub const Bookmark = struct {
         \\  ",\"targets\":[",
         \\  if(conflict,
         \\    separate(",",
-        \\      self.removed_targets().map(|c| concat(
-        \\        "{\"commit_id\":", json(c.commit_id()),
-        \\        ",\"description\":", json(c.description().first_line()),
-        \\        ",\"side\":\"removed\"}"
+        \\      self.removed_targets().map(|c| if(c,
+        \\        concat(
+        \\          "{\"commit_id\":", json(c.commit_id()),
+        \\          ",\"description\":", json(c.description().first_line()),
+        \\          ",\"side\":\"removed\"}"
+        \\        ),
+        \\        "{\"commit_id\":null,\"description\":\"\",\"side\":\"removed\"}"
         \\      )).join(","),
-        \\      self.added_targets().map(|c| concat(
-        \\        "{\"commit_id\":", json(c.commit_id()),
-        \\        ",\"description\":", json(c.description().first_line()),
-        \\        ",\"side\":\"added\"}"
+        \\      self.added_targets().map(|c| if(c,
+        \\        concat(
+        \\          "{\"commit_id\":", json(c.commit_id()),
+        \\          ",\"description\":", json(c.description().first_line()),
+        \\          ",\"side\":\"added\"}"
+        \\        ),
+        \\        "{\"commit_id\":null,\"description\":\"\",\"side\":\"added\"}"
         \\      )).join(",")
         \\    ),
         \\    if(normal_target,

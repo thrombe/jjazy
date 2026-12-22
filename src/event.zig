@@ -240,8 +240,12 @@ pub const action_help = [_]struct {
         .help = "Create new bookmark",
     },
     .{
-        .action = .switch_state_to_bookmark_goto,
-        .help = "Goto bookmark",
+        .action = .switch_state_to_bookmarks_all,
+        .help = "View all bookmarks",
+    },
+    .{
+        .action = .apply_jj_bookmark_track,
+        .help = "Track selected remote bookmark",
     },
     .{
         .action = .new_commit_from_bookmark,
@@ -542,8 +546,8 @@ pub const State = union(enum(u8)) {
         view,
         create,
         search,
-        view_goto,
-        search_goto,
+        view_all,
+        search_all,
         confirm_forget,
     },
     workspace: enum {
@@ -686,8 +690,9 @@ pub const Action = union(enum) {
     apply_jj_bookmark_delete,
     apply_jj_bookmark_forget: struct { include_remotes: bool },
     apply_jj_bookmark_create_from_input_buffer_on_selected_change,
+    apply_jj_bookmark_track,
     apply_jj_git_fetch,
-    switch_state_to_bookmark_goto,
+    switch_state_to_bookmarks_all,
     apply_bookmark_goto,
     switch_state_to_git_fetch,
     switch_state_to_git_push,
@@ -1788,7 +1793,7 @@ pub const App = struct {
                 .{ .file_tree = .range_diff_content },
                 .command,
                 .{ .bookmark = .view },
-                .{ .bookmark = .view_goto },
+                .{ .bookmark = .view_all },
                 .{ .bookmark = .create },
                 .{ .git = .none },
                 .{ .git = .fetch },
@@ -1836,9 +1841,9 @@ pub const App = struct {
                 .{ .file_tree = .diff_content },
                 .{ .file_tree = .range_diff_content },
                 .{ .bookmark = .view },
-                .{ .bookmark = .view_goto },
+                .{ .bookmark = .view_all },
                 .{ .bookmark = .search },
-                .{ .bookmark = .search_goto },
+                .{ .bookmark = .search_all },
                 .{ .workspace = .view },
                 .{ .workspace = .confirm_forget },
                 .{ .git = .none },
@@ -2199,7 +2204,7 @@ pub const App = struct {
             defer map.reset();
             try map.for_states(&[_]State{
                 .{ .bookmark = .view },
-                .{ .bookmark = .view_goto },
+                .{ .bookmark = .view_all },
                 .{ .git = .push },
                 .{ .git = .fetch },
             });
@@ -2767,7 +2772,7 @@ pub const App = struct {
             defer map.reset();
             try map.for_states(&[_]State{
                 .{ .bookmark = .search },
-                .{ .bookmark = .search_goto },
+                .{ .bookmark = .search_all },
                 .{ .git = .fetch_search },
                 .{ .git = .push_search },
                 .{ .file_tree = .list_search },
@@ -2860,9 +2865,9 @@ pub const App = struct {
         );
         try map.add_one_for_state(
             .{ .bookmark = .view },
-            .{ .key = .{ .key = 'g' } },
+            .{ .key = .{ .key = 'a' } },
             null,
-            .switch_state_to_bookmark_goto,
+            .switch_state_to_bookmarks_all,
         );
         try map.add_one_for_state(
             .{ .bookmark = .view },
@@ -2874,7 +2879,7 @@ pub const App = struct {
             defer map.reset();
             try map.for_states(&[_]State{
                 .{ .bookmark = .view },
-                .{ .bookmark = .view_goto },
+                .{ .bookmark = .view_all },
                 .{ .git = .fetch },
                 .{ .git = .push },
                 .{ .file_tree = .list },
@@ -2894,16 +2899,28 @@ pub const App = struct {
             );
         }
         try map.add_one_for_state(
-            .{ .bookmark = .view_goto },
-            .{ .functional = .{ .key = .enter } },
+            .{ .bookmark = .view_all },
+            .{ .key = .{ .key = 'g' } },
             null,
             .apply_bookmark_goto,
         );
         try map.add_one_for_state(
-            .{ .bookmark = .view_goto },
+            .{ .bookmark = .view_all },
+            .{ .key = .{ .key = 't' } },
+            null,
+            .apply_jj_bookmark_track,
+        );
+        try map.add_one_for_state(
+            .{ .bookmark = .view_all },
             .{ .key = .{ .key = 'n' } },
             null,
             .new_commit_from_bookmark,
+        );
+        try map.add_one_for_state(
+            .{ .bookmark = .view_all },
+            .{ .key = .{ .key = 'y' } },
+            null,
+            .yank_selected_bookmark,
         );
         try map.add_one_for_state(
             .{ .bookmark = .create },
@@ -3254,11 +3271,11 @@ pub const App = struct {
                     .input_text = true,
                     .show_help = true,
                 },
-                .view, .view_goto, .confirm_forget => .{
+                .view, .view_all, .confirm_forget => .{
                     .bookmarks_enabled = true,
                     .show_help = true,
                 },
-                .search, .search_goto => .{
+                .search, .search_all => .{
                     .bookmarks_enabled = true,
                     .bookmark_search_enabled = true,
                     .input_text = true,
@@ -3649,8 +3666,8 @@ pub const App = struct {
                                 self.state = .{ .bookmark = .search };
                                 return;
                             },
-                            .view_goto => {
-                                self.state = .{ .bookmark = .search_goto };
+                            .view_all => {
+                                self.state = .{ .bookmark = .search_all };
                                 return;
                             },
                             else => {},
@@ -3718,8 +3735,8 @@ pub const App = struct {
                                 self.state = .{ .bookmark = .view };
                                 return;
                             },
-                            .search_goto => {
-                                self.state = .{ .bookmark = .view_goto };
+                            .search_all => {
+                                self.state = .{ .bookmark = .view_all };
                                 return;
                             },
                             else => {},
@@ -4409,8 +4426,8 @@ pub const App = struct {
                     self.state = .{ .bookmark = .view };
                     try self.jj_request(.bookmark);
                 },
-                .switch_state_to_bookmark_goto => {
-                    self.state = .{ .bookmark = .view_goto };
+                .switch_state_to_bookmarks_all => {
+                    self.state = .{ .bookmark = .view_all };
                 },
                 .switch_state_to_evolog => {
                     self.state = .{ .evolog = .list };
@@ -4688,6 +4705,29 @@ pub const App = struct {
                     };
 
                     try self.renderer.log.focus_commit(target);
+                },
+                .apply_jj_bookmark_track => {
+                    const row = self.renderer.bookmarks.selected orelse return;
+                    var has_local = false;
+                    for (self.renderer.bookmarks.rows.items) |local_row| {
+                        if (local_row.remote == null and local_row.commit_id != null and std.mem.eql(u8, local_row.name, row.name)) {
+                            has_local = true;
+                            break;
+                        }
+                    }
+                    if (has_local) {
+                        try self._toast(.success, try std.fmt.allocPrint(self.alloc, "Already local: {s}", .{row.name}));
+                        return;
+                    }
+                    const remote = row.remote orelse {
+                        try self._toast(.success, try std.fmt.allocPrint(self.alloc, "Already local: {s}", .{row.name}));
+                        return;
+                    };
+
+                    var cmd = utils_mod.Command.init(self.alloc);
+                    errdefer cmd.deinit();
+                    _ = try cmd.add_args(&[_][]const u8{ "jj", "bookmark", "track", row.name, "--remote", remote });
+                    try self.jj_request(.{ .command = .{ .cmd = cmd, .refresh_log = true, .refresh_bookmark = true } });
                 },
                 .new_commit_from_bookmark => {
                     defer {

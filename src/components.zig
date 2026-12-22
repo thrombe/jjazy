@@ -1033,6 +1033,7 @@ const BookmarkSlate = struct {
     // TODO: make window width dynamic with a min size
     fn render(self: *@This(), surface: *Surface, renderer: *Renderer, app: *App, v: struct {
         update_search: bool = true,
+        heading: []const u8 = " Bookmarks ",
     }, include: Include, show: struct {
         targets: bool = true,
     }) !void {
@@ -1046,7 +1047,7 @@ const BookmarkSlate = struct {
 
         try surface.apply_style(.bold);
         try surface.draw_border(symbols.thin.rounded);
-        try surface.draw_border_heading(" Bookmarks ");
+        try surface.draw_border_heading(v.heading);
         try surface.apply_style(.reset);
 
         var gutter = try surface.split_x(2, .gap, .right);
@@ -2843,8 +2844,8 @@ pub const Renderer = struct {
                     confirm_box = box;
                 }
 
-                if (std.meta.eql(state, .{ .bookmark = .view_goto }) or std.meta.eql(state, .{ .bookmark = .search_goto })) {
-                    try self.bookmarks.render(&surface, self, app, .{}, .{ .expand_conflicts = true }, .{});
+                if (std.meta.eql(state, .{ .bookmark = .view_all }) or std.meta.eql(state, .{ .bookmark = .search_all })) {
+                    try self.bookmarks.render(&surface, self, app, .{ .heading = " Bookmarks (all) " }, .{ .expand_conflicts = true }, .{});
                 } else if (state == .bookmark) {
                     try self.bookmarks.render(&surface, self, app, .{
                         .update_search = state.bookmark != .create,

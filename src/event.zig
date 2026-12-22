@@ -285,7 +285,7 @@ pub const action_help = [_]struct {
     },
     .{
         .action = .switch_state_to_git_fetch_new,
-        .help = "Fetch a new branch",
+        .help = "Fetch and track a new branch",
     },
     .{
         .action = .apply_jj_git_fetch_new,
@@ -757,7 +757,7 @@ pub const JujutsuServer = struct {
             context: u32,
             whitespace: WhitespaceMode = .none,
         },
-        git_fetch: struct { branch: ?[]const u8, remote: ?[]const u8 },
+        git_fetch: struct { branch: ?[]const u8, remote: ?[]const u8, track: bool = false },
         git_push: struct { branch: ?[]const u8, remote: ?[]const u8 },
         workspace_list,
         workspace_add: struct { path: []const u8, name: ?[]const u8 = null, revision: ?[]const u8 = null },
@@ -1126,6 +1126,23 @@ pub const JujutsuServer = struct {
                         utils_mod.dump_error(e);
                         continue;
                     };
+                    if (v.track) {
+                        if (v.branch) |branch| {
+                            self.alloc.free(res);
+                            var track_cmd = utils_mod.Command.init(temp);
+                            defer track_cmd.deinit();
+                            _ = try track_cmd.add_args(&[_][]const u8{ "jj", "bookmark", "track", branch });
+                            if (v.remote) |remote| {
+                                _ = try track_cmd.add_args(&[_][]const u8{ "--remote", remote });
+                            }
+                            const track_res = track_cmd.exec_capture(self.alloc, temp) catch |e| {
+                                utils_mod.dump_error(e);
+                                continue;
+                            };
+                            try self.events.send(.{ .jj = .{ .req = request.req, .res = .{ .ok = .from(track_res) } } });
+                            continue;
+                        }
+                    }
                     try self.events.send(.{ .jj = .{ .req = request.req, .res = .{ .ok = .from(res) } } });
                 },
                 .git_push => |v| {
@@ -4769,12 +4786,13 @@ pub const App = struct {
                         .git_fetch = .{
                             .branch = null,
                             .remote = null,
+                            .track = true,
                         },
                     };
                     const text = std.mem.trim(u8, self.renderer.text_input.text.items, &std.ascii.whitespace);
                     if (text.len > 0) {
                         req.git_fetch.branch = text;
-                        try self.jj_toasted_request(req, "Fetching from remote...");
+                        try self.jj_toasted_request(req, "Fetching and tracking...");
                     }
                 },
                 .apply_jj_git_fetch => {
@@ -5110,12 +5128,13 @@ pub const App = struct {
                     try self._send_event(.rerender);
                 },
                 .git_fetch => |req| {
-                    _ = req;
                     switch (res.res) {
                         .ok => |buf| {
                             self.alloc.free(buf.buf);
-                            try self._toast_timed(.success, try self.alloc.dupe(u8, "Git fetch successful"), std.time.ms_per_s);
+                            const msg = if (req.track) "Git fetch and track successful" else "Git fetch successful";
+                            try self._toast_timed(.success, try self.alloc.dupe(u8, msg), std.time.ms_per_s);
 
+                            try self.jj_request(.bookmark);
                             try self.jj_request(.{ .log = .{ .n = self.renderer.log.limit } });
                         },
                         .err => |buf| try self._toast(.{ .err = error.GitFetchFailed }, buf.buf),

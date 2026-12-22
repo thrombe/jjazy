@@ -417,7 +417,7 @@ pub const action_help = [_]struct {
     },
     .{
         .action = .workspace_add_start,
-        .help = "Add workspace",
+        .help = "Create workspace",
     },
     .{
         .action = .workspace_rename_start,
@@ -3049,18 +3049,14 @@ pub const App = struct {
                 .{ .workspace_scroll = .{ .dir = .up } },
             );
             try map.add_one(.{ .key = .{ .key = '/' } }, null, .workspace_search_start);
-            try map.add_one(.{ .key = .{ .key = 'a' } }, null, .workspace_add_start);
-            try map.add_one(.{ .key = .{ .key = 'r' } }, null, .workspace_rename_start);
+            try map.add_one(.{ .key = .{ .key = 'c' } }, null, .workspace_add_start);
+            try map.add_one(.{ .key = .{ .key = 'R', .mod = .{ .shift = true } } }, null, .workspace_rename_start);
             try map.add_one(.{ .key = .{ .key = 'f' } }, null, .workspace_forget_start);
             try map.add_one(.{ .key = .{ .key = 'e' } }, null, .workspace_switch);
             try map.add_one(.{ .key = .{ .key = 'g' } }, null, .workspace_goto_commit);
             try map.add_one(.{ .key = .{ .key = 'y' } }, null, .workspace_copy_path);
             try map.add_one(.{ .key = .{ .key = 'u' } }, null, .workspace_update_stale);
-            try map.add_one(
-                .{ .key = .{ .key = 'c' } },
-                null,
-                .workspace_config_root_start,
-            );
+            try map.add_one(.{ .key = .{ .key = 'r' } }, null, .workspace_config_root_start);
             try map.add_one(.{ .functional = .{ .key = .escape } }, null, .workspace_cancel);
         }
         {

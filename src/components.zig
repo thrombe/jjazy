@@ -1312,7 +1312,7 @@ const WorkspaceSlate = struct {
             try surface.apply_style(.reset);
         } else if (app.config.workspace_root == null) {
             try surface.apply_style(.{ .foreground_color = .from_theme(.warnings) });
-            try surface.draw_bufln(" workspace_root is not configured. Press 'c' to set it.");
+            try surface.draw_bufln(" workspace_root is not configured. Press 'r' to set it.");
             try surface.apply_style(.reset);
         }
 

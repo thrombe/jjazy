@@ -1328,7 +1328,7 @@ pub const Term = struct {
         self.cooked_termios = null;
     }
 
-    pub fn copyToClipboard(self: *@This(), text: []const u8) !void {
+    fn copyWithOsc52(self: *@This(), text: []const u8) !void {
         const encoded_len = std.base64.standard.Encoder.calcSize(text.len);
         const encoded = try self.alloc.alloc(u8, encoded_len);
         defer self.alloc.free(encoded);
@@ -1337,6 +1337,46 @@ pub const Term = struct {
         const seq = try std.fmt.allocPrint(self.alloc, codes.clipboard.set, .{encoded});
         defer self.alloc.free(seq);
         try self.tty.writeAll(seq);
+    }
+
+    fn copyWithPbcopy(alloc: std.mem.Allocator, text: []const u8) !void {
+        var child = std.process.Child.init(&.{"/usr/bin/pbcopy"}, alloc);
+        child.stdin_behavior = .Pipe;
+        child.stdout_behavior = .Ignore;
+        child.stderr_behavior = .Ignore;
+        try child.spawn();
+        errdefer _ = child.kill() catch {};
+
+        {
+            const stdin = child.stdin orelse return error.NoStdin;
+            child.stdin = null;
+            defer stdin.close();
+            try stdin.writeAll(text);
+        }
+
+        switch (try child.wait()) {
+            .Exited => |code| if (code != 0) return error.ClipboardCopyFailed,
+            else => return error.ClipboardCopyFailed,
+        }
+    }
+
+    pub fn copyToClipboard(self: *@This(), text: []const u8) !void {
+        var copied = false;
+
+        // OSC 52 is ignored by several macOS terminals and by Zellij unless
+        // copy_command is set. pbcopy talks to the system pasteboard directly.
+        if (comptime builtin.os.tag.isDarwin()) {
+            if (copyWithPbcopy(self.alloc, text)) {
+                copied = true;
+            } else |e| {
+                std.log.err("pbcopy failed: {s}", .{@errorName(e)});
+            }
+        }
+
+        self.copyWithOsc52(text) catch |e| {
+            if (!copied) return e;
+            std.log.err("OSC 52 clipboard copy failed: {s}", .{@errorName(e)});
+        };
     }
 
     pub fn fancy_features_that_break_gdb(self: *@This(), set: enum { enable, disable }, v: struct {
